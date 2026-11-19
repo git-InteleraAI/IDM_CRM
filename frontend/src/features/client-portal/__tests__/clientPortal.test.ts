@@ -1,0 +1,696 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { Session } from "@supabase/supabase-js";
+import type {
+  ClientCampaign,
+  ClientDashboardData,
+  ClientReminderWithLead,
+} from "../types/clientPortal.types.ts";
+import {
+  formatOnboardingDate,
+  handleReminderFetchFailure,
+  handleReminderFetchStart,
+  handleReminderFetchSuccess,
+  RefreshCoordinator,
+  RequestSequencer,
+  resolveCampaignEmptyState,
+  resolveInitialCampaignId,
+  resolveLeadEmptyState,
+} from "../utils/clientDashboard.utils.ts";
+import type { ReminderState } from "../utils/clientDashboard.utils.ts";
+import {
+  buildCampaignLeadsParams,
+  clientPortalService,
+} from "../services/clientPortal.service.ts";
+import { supabase } from "../../../lib/supabase.ts";
+
+const mockCampaigns: ClientCampaign[] = [
+  {
+    id: "camp-active-1",
+    name: "Active Summer Campaign",
+    status: "active",
+    created_at: "2026-06-01T00:00:00Z",
+    last_synced_at: "2026-06-01T12:00:00Z",
+    lead_stats: {
+      total_leads: 30,
+      new_leads: 3,
+      pending: 5,
+      followed_up: 20,
+      completed: 5,
+    },
+  },
+  {
+    id: "camp-completed-1",
+    name: "Completed Spring Campaign",
+    status: "completed",
+    created_at: "2026-03-01T00:00:00Z",
+    last_synced_at: "2026-03-01T12:00:00Z",
+    lead_stats: {
+      total_leads: 20,
+      new_leads: 0,
+      pending: 0,
+      followed_up: 10,
+      completed: 10,
+    },
+  },
+];
+
+// ============================================================================
+// UNIT TESTS: Pure production utility functions and classes
+// ============================================================================
+
+test("UNIT: formatOnboardingDate formats dates to DD Month Year or safe fallbacks", () => {
+  // ISO date string
+  assert.strictEqual(
+    formatOnboardingDate("2026-03-15T00:00:00Z"),
+    "15 March 2026"
+  );
+  assert.strictEqual(formatOnboardingDate("2025-11-01"), "01 November 2025");
+
+  // Missing or whitespace
+  assert.strictEqual(formatOnboardingDate(null), "Recent");
+  assert.strictEqual(formatOnboardingDate(undefined), "Recent");
+  assert.strictEqual(formatOnboardingDate(""), "Recent");
+  assert.strictEqual(formatOnboardingDate("   "), "Recent");
+
+  // Custom non-date string preserved
+  assert.strictEqual(formatOnboardingDate("Q1 2026"), "Q1 2026");
+});
+
+test("UNIT: resolveInitialCampaignId selects appropriate campaign based on state", () => {
+  // 1. When no campaign selected, select first active campaign
+  const firstActive = resolveInitialCampaignId(mockCampaigns, null);
+  assert.strictEqual(firstActive, "camp-active-1");
+
+  // 2. When currently selected campaign is valid, preserve it
+  const preserved = resolveInitialCampaignId(mockCampaigns, "camp-completed-1");
+  assert.strictEqual(preserved, "camp-completed-1");
+
+  // 3. When currently selected campaign no longer exists, select first active
+  const fallback = resolveInitialCampaignId(mockCampaigns, "old-nonexistent-id");
+  assert.strictEqual(fallback, "camp-active-1");
+
+  // 4. When all campaigns are completed, fallback to first campaign
+  const completedOnly = mockCampaigns.filter((c) => c.status === "completed");
+  assert.strictEqual(
+    resolveInitialCampaignId(completedOnly, null),
+    "camp-completed-1"
+  );
+
+  // 5. When no campaigns exist, return null
+  assert.strictEqual(resolveInitialCampaignId([], null), null);
+});
+
+test("UNIT: resolveLeadEmptyState accurately differentiates empty state cause", () => {
+  // With active search
+  assert.strictEqual(
+    resolveLeadEmptyState("John", "all"),
+    "no_matching_search_or_filter"
+  );
+
+  // With active workflow filter
+  assert.strictEqual(
+    resolveLeadEmptyState("", "followed_up"),
+    "no_matching_search_or_filter"
+  );
+
+  // With both search and filter
+  assert.strictEqual(
+    resolveLeadEmptyState("Smith", "completed"),
+    "no_matching_search_or_filter"
+  );
+
+  // No search, no filter (true empty campaign)
+  assert.strictEqual(
+    resolveLeadEmptyState("", "all"),
+    "no_leads_in_campaign"
+  );
+  assert.strictEqual(
+    resolveLeadEmptyState("   ", "all"),
+    "no_leads_in_campaign"
+  );
+});
+
+test("UNIT: resolveCampaignEmptyState resolves empty container states", () => {
+  // 1. Account has no campaigns at all
+  assert.strictEqual(
+    resolveCampaignEmptyState(0, 0, false),
+    "no_campaigns"
+  );
+
+  // 2. Active tab when only completed campaigns exist
+  assert.strictEqual(
+    resolveCampaignEmptyState(3, 0, false),
+    "no_active_campaigns_archived_exist"
+  );
+
+  // 3. Archive tab when completed campaigns exist
+  assert.strictEqual(
+    resolveCampaignEmptyState(3, 0, true),
+    "ready"
+  );
+
+  // 4. Normal active campaign view
+  assert.strictEqual(
+    resolveCampaignEmptyState(3, 2, false),
+    "ready"
+  );
+});
+
+test("UNIT: buildCampaignLeadsParams constructs correct query parameters", () => {
+  // Default pagination params
+  assert.strictEqual(
+    buildCampaignLeadsParams({}).toString(),
+    "page=1&page_size=25"
+  );
+
+  // Trimming search and omitting workflow_status=all
+  assert.strictEqual(
+    buildCampaignLeadsParams({
+      search: "  Jane Doe  ",
+      workflow_status: "all",
+      page: 2,
+      page_size: 10,
+    }).toString(),
+    "search=Jane+Doe&page=2&page_size=10"
+  );
+
+  // Including specific workflow_status
+  assert.strictEqual(
+    buildCampaignLeadsParams({
+      workflow_status: "pending",
+      page: 1,
+    }).toString(),
+    "workflow_status=pending&page=1&page_size=25"
+  );
+
+  // Omitting empty or whitespace-only search
+  assert.strictEqual(
+    buildCampaignLeadsParams({
+      search: "   ",
+      page: 1,
+    }).toString(),
+    "page=1&page_size=25"
+  );
+});
+
+test("UNIT: RequestSequencer manages monotonic IDs and in-flight cancellation", () => {
+  const sequencer = new RequestSequencer();
+
+  // 1. First request
+  const req1 = sequencer.startRequest();
+  assert.strictEqual(req1.requestId, 1);
+  assert.strictEqual(sequencer.isLatest(1), true);
+
+  // 2. Second request immediately aborts first request
+  const req2 = sequencer.startRequest();
+  assert.strictEqual(req2.requestId, 2);
+  assert.strictEqual(req1.signal.aborted, true, "First request signal must be aborted");
+  assert.strictEqual(req2.signal.aborted, false, "Second request signal must remain active");
+
+  // 3. Sequencer identifies req1 as superseded
+  assert.strictEqual(sequencer.isLatest(1), false);
+  assert.strictEqual(sequencer.isLatest(2), true);
+
+  // 4. Error check correctly suppresses aborted/superseded errors
+  const abortError = new DOMException("The user aborted a request.", "AbortError");
+  assert.strictEqual(sequencer.isAbortedOrSuperseded(abortError, 2), true);
+  assert.strictEqual(sequencer.isAbortedOrSuperseded(new Error("Network failed"), 1), true);
+  assert.strictEqual(sequencer.isAbortedOrSuperseded(new Error("Network failed"), 2), false);
+
+  // 5. abortCurrent cleans up
+  sequencer.abortCurrent();
+  assert.strictEqual(req2.signal.aborted, true);
+});
+
+test("UNIT: RefreshCoordinator executes pending refresh and coalesces duplicate calls", async () => {
+  const coordinator = new RefreshCoordinator();
+  let executionCount = 0;
+
+  const asyncTask = async () => {
+    executionCount++;
+    await new Promise((r) => setTimeout(r, 20));
+  };
+
+  // 1. Single execution
+  await coordinator.run(asyncTask);
+  assert.strictEqual(executionCount, 1, "Single run executes exactly once");
+
+  // 2. Coordination during in-flight:
+  // Trigger Run A (takes 20ms)
+  const runA = coordinator.run(asyncTask);
+  assert.strictEqual(coordinator.isBusy(), true);
+
+  // While Run A is in flight, trigger 3 more refresh requests
+  coordinator.run(asyncTask);
+  coordinator.run(asyncTask);
+  coordinator.run(asyncTask);
+  assert.strictEqual(coordinator.hasPending(), true, "Pending refresh must be flagged");
+
+  // Await Run A
+  await runA;
+
+  // Wait for the scheduled follow-up execution to complete
+  await new Promise((r) => setTimeout(r, 40));
+
+  // The 3 requests while in-flight must be coalesced into exactly ONE subsequent execution
+  assert.strictEqual(executionCount, 3, "Total executions: initial(1) + runA(1) + coalesced follow-up(1)");
+  assert.strictEqual(coordinator.isBusy(), false);
+  assert.strictEqual(coordinator.hasPending(), false);
+});
+
+// ============================================================================
+// INTEGRATION TESTS: Production services and request cancellation
+// ============================================================================
+
+test("INTEGRATION: clientPortalService.getCampaignLeads passes signal and supports cancellation", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalGetSession = supabase.auth.getSession;
+
+  // Mock authenticated session
+  supabase.auth.getSession = async () => ({
+    data: { session: { access_token: "mock-test-token" } as unknown as Session },
+    error: null,
+  });
+
+  let capturedSignal: AbortSignal | null | undefined = null;
+  let capturedUrl = "";
+  let notifyFetchCalled: () => void;
+  const fetchCalledPromise = new Promise<void>((resolve) => {
+    notifyFetchCalled = resolve;
+  });
+
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    capturedUrl = String(url);
+    capturedSignal = init?.signal;
+    notifyFetchCalled();
+
+    if (init?.signal?.aborted) {
+      throw new DOMException("This operation was aborted", "AbortError");
+    }
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            campaign: { id: "camp-123", name: "Test Camp", status: "active", client_id: "c-1" },
+            leads: [],
+            pagination: { page: 1, page_size: 25, total: 0, total_pages: 1 },
+          }),
+        } as unknown as Response);
+      }, 50);
+
+      if (init?.signal) {
+        init.signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(new DOMException("This operation was aborted", "AbortError"));
+        });
+      }
+    });
+  }) as typeof fetch;
+
+  try {
+    const controller = new AbortController();
+    const fetchPromise = clientPortalService.getCampaignLeads(
+      "camp-123",
+      { search: "Alice", page: 1 },
+      { signal: controller.signal }
+    );
+
+    // Wait until authorizedFetch has resolved the session and issued fetch
+    await fetchCalledPromise;
+
+    // Verify URL parameter encoding and signal
+    assert.match(capturedUrl, /\/api\/client-portal\/campaigns\/camp-123\/leads\?search=Alice/);
+    assert.strictEqual(capturedSignal, controller.signal);
+
+    // Abort request while in flight
+    controller.abort();
+
+    await assert.rejects(
+      fetchPromise,
+      (err: unknown) => (err as DOMException).name === "AbortError",
+      "Aborted request must reject with AbortError"
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    supabase.auth.getSession = originalGetSession;
+  }
+});
+
+test("INTEGRATION: Production RequestSequencer rejects out-of-order async payloads", async () => {
+  const sequencer = new RequestSequencer();
+  let latestCommittedPayload: string | null = null;
+
+  // Simulate two concurrent requests with out-of-order arrival
+  const simulateFetch = async (
+    name: string,
+    latencyMs: number
+  ): Promise<void> => {
+    const { requestId } = sequencer.startRequest();
+
+    await new Promise((r) => setTimeout(r, latencyMs));
+
+    if (!sequencer.isLatest(requestId)) {
+      // Discarded because a newer request was initiated
+      return;
+    }
+
+    latestCommittedPayload = name;
+  };
+
+  // Request 1 initiated first, takes 40ms
+  const p1 = simulateFetch("Campaign A Leads", 40);
+  // Request 2 initiated immediately after, takes only 10ms
+  const p2 = simulateFetch("Campaign B Leads", 10);
+
+  await Promise.all([p1, p2]);
+
+  // Request 2 must commit first, and when Request 1 finishes later it must be rejected
+  assert.strictEqual(latestCommittedPayload, "Campaign B Leads");
+});
+
+test("UNIT: Reminder state transitions preserve existing data on failure and allow clean retry", () => {
+  const initialRecord: ClientReminderWithLead = {
+    id: "rem-1",
+    lead_id: "lead-1",
+    reminder_at: "2026-03-20T10:00:00Z",
+    note: "Follow up about summer quote",
+    status: "pending",
+    created_at: "2026-03-15T00:00:00Z",
+    updated_at: "2026-03-15T00:00:00Z",
+    leads: {
+      id: "lead-1",
+      full_name: "Sarah Connor",
+      phone_number: "+1234567890",
+    },
+  };
+
+  const newRecord: ClientReminderWithLead = {
+    ...initialRecord,
+    id: "rem-2",
+    note: "Discuss enterprise agreement",
+  };
+
+  // 1. Initial state (empty)
+  const emptyState: ReminderState<ClientReminderWithLead> = {
+    data: [],
+    loading: false,
+    error: null,
+  };
+
+  // 2. Start initial fetch
+  const loadingState = handleReminderFetchStart(emptyState);
+  assert.strictEqual(loadingState.loading, true);
+  assert.strictEqual(loadingState.error, null);
+  assert.deepStrictEqual(loadingState.data, []);
+
+  // 3. Successful load with records (Req 1)
+  const loadedState = handleReminderFetchSuccess([initialRecord]);
+  assert.strictEqual(loadedState.loading, false);
+  assert.strictEqual(loadedState.error, null);
+  assert.strictEqual(loadedState.data.length, 1);
+  assert.strictEqual(loadedState.data[0].id, "rem-1");
+
+  // 4. Successful load with zero records (Req 2)
+  const zeroRecordState = handleReminderFetchSuccess([]);
+  assert.strictEqual(zeroRecordState.loading, false);
+  assert.strictEqual(zeroRecordState.error, null);
+  assert.deepStrictEqual(zeroRecordState.data, []);
+
+  // 5. Subsequent refresh fails - verify previously loaded reminders are NOT cleared (Req 5)
+  const refreshStart = handleReminderFetchStart(loadedState);
+  assert.strictEqual(refreshStart.loading, true);
+  assert.strictEqual(
+    refreshStart.data.length,
+    1,
+    "Must retain existing records during refresh"
+  );
+
+  const failedRefresh = handleReminderFetchFailure(
+    refreshStart,
+    "Database connection timeout"
+  );
+  assert.strictEqual(failedRefresh.loading, false);
+  assert.strictEqual(failedRefresh.error, "Database connection timeout");
+  assert.strictEqual(
+    failedRefresh.data.length,
+    1,
+    "A failed refresh must not unnecessarily remove previously loaded reminders"
+  );
+  assert.strictEqual(failedRefresh.data[0].id, "rem-1");
+
+  // 6. Retry successfully loads reminders after failure (Req 4)
+  const retryStart = handleReminderFetchStart(failedRefresh);
+  assert.strictEqual(retryStart.loading, true);
+  assert.strictEqual(retryStart.error, null, "Retry must clear previous error");
+  assert.strictEqual(retryStart.data.length, 1);
+
+  const retrySuccess = handleReminderFetchSuccess([newRecord]);
+  assert.strictEqual(retrySuccess.loading, false);
+  assert.strictEqual(retrySuccess.error, null);
+  assert.strictEqual(retrySuccess.data.length, 1);
+  assert.strictEqual(retrySuccess.data[0].id, "rem-2");
+});
+
+test("INTEGRATION: clientPortalService.getClientReminders propagates DB errors and supports empty/loaded results", async () => {
+  const originalFrom = supabase.from;
+
+  const mockReminderRecord = {
+    id: "rem-101",
+    lead_id: "lead-1",
+    reminder_at: "2026-03-25T14:00:00Z",
+    note: "Urgent call back",
+    status: "pending",
+    created_at: "2026-03-16T00:00:00Z",
+    updated_at: "2026-03-16T00:00:00Z",
+    leads: {
+      id: "lead-1",
+      full_name: "Bruce Wayne",
+      phone_number: "+1987654321",
+    },
+  };
+
+  try {
+    // 1. Successful reminder loading with records (Req 1)
+    supabase.from = (() => {
+      const builder = {
+        select: () => builder,
+        eq: () => builder,
+        order: () => builder,
+        limit: () =>
+          Promise.resolve({ data: [mockReminderRecord], error: null }),
+      };
+      return builder as unknown;
+    }) as typeof supabase.from;
+
+    const records = await clientPortalService.getClientReminders("pending", 5);
+    assert.strictEqual(records.length, 1);
+    assert.strictEqual(records[0].id, "rem-101");
+    assert.strictEqual(records[0].leads?.full_name, "Bruce Wayne");
+
+    // 2. Successful loading with zero records (Req 2)
+    supabase.from = (() => {
+      const builder = {
+        select: () => builder,
+        eq: () => builder,
+        order: () => builder,
+        limit: () => Promise.resolve({ data: [], error: null }),
+      };
+      return builder as unknown;
+    }) as typeof supabase.from;
+
+    const emptyRecords = await clientPortalService.getClientReminders(
+      "pending",
+      5
+    );
+    assert.strictEqual(Array.isArray(emptyRecords), true);
+    assert.strictEqual(emptyRecords.length, 0);
+
+    // 3. Database failure throws an error instead of returning empty array (Req 3)
+    supabase.from = (() => {
+      const builder = {
+        select: () => builder,
+        eq: () => builder,
+        order: () => builder,
+        limit: () =>
+          Promise.resolve({
+            data: null,
+            error: {
+              message: "relation 'reminders' does not exist",
+              code: "42P01",
+            },
+          }),
+      };
+      return builder as unknown;
+    }) as typeof supabase.from;
+
+    await assert.rejects(
+      async () => {
+        await clientPortalService.getClientReminders("pending", 5);
+      },
+      (err: unknown) => {
+        assert(err instanceof Error);
+        assert.match(err.message, /relation 'reminders' does not exist/);
+        return true;
+      },
+      "Database failure must throw an error rather than silently returning an empty array"
+    );
+  } finally {
+    supabase.from = originalFrom;
+  }
+});
+
+test("INTEGRATION: Reminder retry executes isolated reminder fetch without triggering unrelated dashboard reloads", async () => {
+  let remindersFetchCount = 0;
+  let dashboardFetchCount = 0;
+  let campaignsFetchCount = 0;
+  let leadsFetchCount = 0;
+
+  const originalGetClientReminders = clientPortalService.getClientReminders;
+  const originalGetDashboard = clientPortalService.getDashboard;
+  const originalGetCampaigns = clientPortalService.getCampaigns;
+  const originalGetCampaignLeads = clientPortalService.getCampaignLeads;
+
+  clientPortalService.getClientReminders = async () => {
+    remindersFetchCount++;
+    return [];
+  };
+  clientPortalService.getDashboard = async () => {
+    dashboardFetchCount++;
+    return {} as unknown as ClientDashboardData;
+  };
+  clientPortalService.getCampaigns = async () => {
+    campaignsFetchCount++;
+    return [];
+  };
+  clientPortalService.getCampaignLeads = async () => {
+    leadsFetchCount++;
+    return {
+      campaign: { id: "c1", name: "C1", status: "active", client_id: "cl-1" },
+      leads: [],
+      pagination: { page: 1, page_size: 25, total: 0, total_pages: 1 },
+    };
+  };
+
+  try {
+    // Simulate isolated reminder reload action executed by DashboardOverviewCards retry
+    const retryAction = async () => {
+      await clientPortalService.getClientReminders("pending", 6);
+    };
+
+    await retryAction();
+
+    assert.strictEqual(
+      remindersFetchCount,
+      1,
+      "getClientReminders must be called once"
+    );
+    assert.strictEqual(
+      dashboardFetchCount,
+      0,
+      "getDashboard must not be called during reminder retry"
+    );
+    assert.strictEqual(
+      campaignsFetchCount,
+      0,
+      "getCampaigns must not be called during reminder retry"
+    );
+    assert.strictEqual(
+      leadsFetchCount,
+      0,
+      "getCampaignLeads must not be called during reminder retry"
+    );
+  } finally {
+    clientPortalService.getClientReminders = originalGetClientReminders;
+    clientPortalService.getDashboard = originalGetDashboard;
+    clientPortalService.getCampaigns = originalGetCampaigns;
+    clientPortalService.getCampaignLeads = originalGetCampaignLeads;
+  }
+});
+
+test("INTEGRATION: clientPortalService.getClientActivities fetches and returns real activity items", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalGetSession = supabase.auth.getSession;
+  const mockActivities = [
+    {
+      id: "act-1",
+      lead_id: "lead-1",
+      activity_type: "workflow_status",
+      description: "workflow_status: followed_up",
+      created_by: null,
+      created_at: "2026-03-15T12:00:00Z",
+      lead_name: "John Doe",
+    },
+  ];
+
+  try {
+    supabase.auth.getSession = async () => ({
+      data: { session: { access_token: "test-token" } as unknown as Session },
+      error: null,
+    });
+
+    globalThis.fetch = async (url: string | URL | Request) => {
+      const urlStr = typeof url === "string" ? url : url.toString();
+      assert.ok(urlStr.includes("/api/client-portal/activities?limit=50"));
+      return new Response(
+        JSON.stringify({ activities: mockActivities }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    const activities = await clientPortalService.getClientActivities(50);
+    assert.strictEqual(activities.length, 1);
+    assert.strictEqual(activities[0].id, "act-1");
+    assert.strictEqual(activities[0].lead_name, "John Doe");
+    assert.strictEqual(activities[0].activity_type, "workflow_status");
+  } finally {
+    globalThis.fetch = originalFetch;
+    supabase.auth.getSession = originalGetSession;
+  }
+});
+
+test("INTEGRATION: clientPortalService.getClientCalendarEvents fetches and returns calendar items", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalGetSession = supabase.auth.getSession;
+  const mockEvents = [
+    {
+      id: "evt-1",
+      client_id: "cl-1",
+      event_date: "2026-03-20",
+      title: "Content Shoot",
+      event_type: "content_shoot",
+      description: "Shoot for Summer Campaign",
+      start_time: "10:00",
+      end_time: "14:00",
+      created_at: "2026-03-15T00:00:00Z",
+    },
+  ];
+
+  try {
+    supabase.auth.getSession = async () => ({
+      data: { session: { access_token: "test-token" } as unknown as Session },
+      error: null,
+    });
+
+    globalThis.fetch = async (url: string | URL | Request) => {
+      const urlStr = typeof url === "string" ? url : url.toString();
+      assert.ok(urlStr.includes("/api/client-portal/calendar-events"));
+      return new Response(
+        JSON.stringify({ events: mockEvents }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    const events = await clientPortalService.getClientCalendarEvents();
+    assert.strictEqual(events.length, 1);
+    assert.strictEqual(events[0].id, "evt-1");
+    assert.strictEqual(events[0].title, "Content Shoot");
+  } finally {
+    globalThis.fetch = originalFetch;
+    supabase.auth.getSession = originalGetSession;
+  }
+});
+

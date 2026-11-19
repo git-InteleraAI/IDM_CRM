@@ -41,6 +41,12 @@ class ReminderCreate(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
 
 
+class ReminderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["pending", "completed", "cancelled"]
+
+
 def _require_client(user: dict) -> str:
     if user.get("role") != "client" or not user.get("client_id"):
         raise HTTPException(
@@ -160,9 +166,116 @@ def get_client_dashboard(
                 1 for lead in leads if lead.get("reviewed_at") is None
             )
 
+        client_response = (
+            db.table("clients")
+            .select(
+                "id,name,business_name,logo_url,joining_date,"
+                "monthly_reels_commitment,monthly_posts_commitment"
+            )
+            .eq("id", client_id)
+            .limit(1)
+            .execute()
+        )
+        client_data = (client_response.data or [{}])[0]
+        business_name = (
+            client_data.get("business_name")
+            or client_data.get("name")
+            or "Client Portal"
+        )
+        logo_url = client_data.get("logo_url")
+        joining_date = client_data.get("joining_date")
+        reels_commitment = client_data.get("monthly_reels_commitment") or 0
+        posts_commitment = client_data.get("monthly_posts_commitment") or 0
+
+        # Query calendar events count
+        calendar_events_count = 0
+        try:
+            cal_res = (
+                db.table("client_calendar_events")
+                .select("id", count="exact")
+                .eq("client_id", client_id)
+                .execute()
+            )
+            calendar_events_count = cal_res.count or 0
+        except Exception:
+            pass
+
+        # Query pending reminders count
+        reminders_count = 0
+        if campaign_ids:
+            try:
+                leads_for_rem = (
+                    db.table("leads")
+                    .select("id")
+                    .in_("campaign_id", campaign_ids)
+                    .execute()
+                )
+                lead_ids_for_rem = [l["id"] for l in (leads_for_rem.data or [])]
+                if lead_ids_for_rem:
+                    rem_res = (
+                        db.table("reminders")
+                        .select("id", count="exact")
+                        .eq("status", "pending")
+                        .in_("lead_id", lead_ids_for_rem[:500])
+                        .execute()
+                    )
+                    reminders_count = rem_res.count or 0
+            except Exception:
+                pass
+
+        stats["monthly_reels_commitment"] = reels_commitment
+        stats["monthly_posts_commitment"] = posts_commitment
+        stats["calendar_events"] = calendar_events_count
+        stats["pending_reminders"] = reminders_count
+
+        # Query content items metrics (Reels & Posts this month)
+        reels_published_this_month = 0
+        posts_published_this_month = 0
+        reels_total_this_month = 0
+        posts_total_this_month = 0
+        try:
+            today = date.today()
+            current_month = today.month
+            current_year = today.year
+            content_res = (
+                db.table("content_items")
+                .select("content_type,status,scheduled_date,created_at")
+                .eq("client_id", client_id)
+                .execute()
+            )
+            for item in (content_res.data or []):
+                dt_str = item.get("scheduled_date") or item.get("created_at")
+                if not dt_str:
+                    continue
+                try:
+                    item_dt = date.fromisoformat(dt_str[:10])
+                    if item_dt.month == current_month and item_dt.year == current_year:
+                        c_type = item.get("content_type")
+                        c_status = item.get("status")
+                        if c_type == "reel":
+                            reels_total_this_month += 1
+                            if c_status == "published":
+                                reels_published_this_month += 1
+                        elif c_type == "post":
+                            posts_total_this_month += 1
+                            if c_status == "published":
+                                posts_published_this_month += 1
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+        stats["reels_published_this_month"] = reels_published_this_month
+        stats["posts_published_this_month"] = posts_published_this_month
+        stats["reels_total_this_month"] = reels_total_this_month
+        stats["posts_total_this_month"] = posts_total_this_month
+
         return {
             "client_id": client_id,
-            "client_name": current_user.get("email"),
+            "client_name": business_name,
+            "business_name": business_name,
+            "logo_url": logo_url,
+            "joining_date": joining_date,
             "stats": stats,
         }
 
@@ -469,3 +582,182 @@ def create_lead_reminder(
             status_code=500,
             detail="Unable to create this reminder.",
         )
+
+
+@router.patch("/reminders/{reminder_id}")
+def update_reminder_status(
+    reminder_id: str,
+    payload: ReminderUpdate,
+    current_user: dict = Depends(get_current_user),
+):
+    client_id = _require_client(current_user)
+    db = get_supabase_admin_client()
+
+    try:
+        reminder_res = (
+            db.table("reminders")
+            .select("id,lead_id,status")
+            .eq("id", reminder_id)
+            .limit(1)
+            .execute()
+        )
+        reminders = reminder_res.data or []
+        if not reminders:
+            raise HTTPException(
+                status_code=404,
+                detail="Reminder was not found.",
+            )
+
+        # Enforce client ownership through the parent lead and campaign
+        _get_client_lead(db, client_id, reminders[0]["lead_id"])
+
+        (
+            db.table("reminders")
+            .update({
+                "status": payload.status,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            })
+            .eq("id", reminder_id)
+            .execute()
+        )
+
+        return {
+            "message": "Reminder updated successfully.",
+            "status": payload.status,
+        }
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to update this reminder.",
+        )
+
+
+@router.get("/activities")
+def list_client_activities(
+    limit: int = Query(default=50, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Retrieve chronological activity records across all leads belonging to the authenticated client.
+    """
+    client_id = _require_client(current_user)
+    db = get_supabase_admin_client()
+
+    try:
+        campaigns = _client_campaigns(db, client_id)
+        campaign_ids = [item["id"] for item in campaigns]
+
+        if not campaign_ids:
+            return {"activities": []}
+
+        leads_res = (
+            db.table("leads")
+            .select("id,full_name,campaign_id")
+            .in_("campaign_id", campaign_ids)
+            .execute()
+        )
+        leads_map = {lead["id"]: lead for lead in (leads_res.data or [])}
+        lead_ids = list(leads_map.keys())
+
+        if not lead_ids:
+            return {"activities": []}
+
+        activities_res = (
+            db.table("lead_activities")
+            .select("id,lead_id,activity_type,description,created_by,created_at")
+            .in_("lead_id", lead_ids[:500])
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+
+        activities = activities_res.data or []
+        for act in activities:
+            lead = leads_map.get(act.get("lead_id"))
+            act["lead_name"] = lead.get("full_name") if lead else None
+
+        return {"activities": activities}
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to retrieve client activities.",
+        )
+
+
+@router.get("/calendar-events")
+def list_client_calendar_events(
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Retrieve calendar events for the authenticated client company.
+    """
+    client_id = _require_client(current_user)
+    db = get_supabase_admin_client()
+
+    try:
+        res = (
+            db.table("client_calendar_events")
+            .select("id,client_id,event_date,title,event_type,description,start_time,end_time,created_at")
+            .eq("client_id", client_id)
+            .order("event_date", desc=False)
+            .execute()
+        )
+        return {"events": res.data or []}
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to retrieve calendar events.",
+        )
+
+
+@router.get("/content-items")
+def list_client_portal_content_items(
+    content_type: str | None = Query(default=None),
+    content_status: str | None = Query(default=None, alias="status"),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Retrieve content items (Reels and Posts) strictly for the authenticated client.
+    Enforces server-side authentication and client tenancy isolation.
+    """
+    client_id = _require_client(current_user)
+    db = get_supabase_admin_client()
+
+    try:
+        query = (
+            db.table("content_items")
+            .select("id,client_id,title,description,content_type,platform,status,scheduled_date,published_url,created_at,updated_at")
+            .eq("client_id", client_id)
+        )
+
+        if content_type:
+            cleaned_type = content_type.strip().lower()
+            if cleaned_type in ("reel", "post"):
+                query = query.eq("content_type", cleaned_type)
+
+        if content_status:
+            cleaned_status = content_status.strip().lower()
+            if cleaned_status in ("editing", "review", "approved", "published"):
+                query = query.eq("status", cleaned_status)
+
+        res = query.order("scheduled_date", desc=False).order("created_at", desc=True).execute()
+        return {"items": res.data or []}
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to retrieve content items.",
+        )
+
+

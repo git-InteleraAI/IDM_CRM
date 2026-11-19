@@ -3,7 +3,11 @@ from typing import Any
 from uuid import uuid4
 
 from app.core.supabase_admin import get_supabase_admin_client
-from app.services.google_sheets_service import GoogleSheetsService
+from app.services.google_sheets_service import (
+    GoogleSheetsService,
+    REQUIRED_CANONICAL_FIELDS,
+    normalize_header,
+)
 
 
 BATCH_SIZE = 100
@@ -43,11 +47,13 @@ def is_dummy_test_lead(row: dict) -> bool:
         if value is not None and "<test lead:" in str(value).lower():
             return True
 
-    email = clean_value(row.get("email"))
+    for k, v in row.items():
+        if "email" in str(k).lower():
+            email_val = clean_value(v)
+            if email_val and email_val.strip().lower() == "test@meta.com":
+                return True
 
-    return bool(
-        email and email.strip().lower() == "test@meta.com"
-    )
+    return False
 
 
 def parse_created_time(value: str | None) -> str | None:
@@ -74,54 +80,96 @@ def map_sheet_row(
     campaign_id: str,
 ) -> dict | None:
 
-    source = {
-        str(header).strip(): (
-            values[index] if index < len(values) else ""
-        )
-        for index, header in enumerate(headers)
-    }
+    raw_data: dict[str, Any] = {}
+    normalized_source: dict[str, Any] = {}
 
-    if is_dummy_test_lead(source):
+    for index, header in enumerate(headers):
+        val = values[index] if index < len(values) else ""
+        raw_header = str(header).strip()
+        raw_data[raw_header] = val
+
+        norm_key = normalize_header(header)
+        # Deterministically preserve the first occurrence with non-empty content
+        if norm_key:
+            if norm_key not in normalized_source or (not normalized_source[norm_key] and val):
+                normalized_source[norm_key] = val
+
+    if is_dummy_test_lead(raw_data) or is_dummy_test_lead(normalized_source):
         return None
 
-    source_lead_id = clean_value(source.get("id"))
+    # Resolve required canonical fields using aliases
+    def get_canonical(field: str) -> str | None:
+        aliases = REQUIRED_CANONICAL_FIELDS.get(field, {field})
+        for alias in aliases:
+            if alias in normalized_source:
+                val = clean_value(normalized_source[alias])
+                if val is not None:
+                    return val
+        return None
 
+    source_lead_id = get_canonical("id")
     if not source_lead_id:
         return None
 
-    phone = clean_value(source.get("phone_number"))
-
+    phone = get_canonical("phone_number")
     if phone and phone.lower().startswith("p:"):
         phone = phone[2:].strip() or None
 
-    email = clean_value(source.get("email"))
+    email = get_canonical("email")
+
+    # Generic area / location fallback resolution
+    area_value = None
+    for area_key in (
+        "area",
+        "city",
+        "location",
+        "region",
+        "which_area_do_you_need_the_cleaning_service_in",
+    ):
+        if area_key in normalized_source:
+            candidate = clean_value(normalized_source[area_key])
+            if candidate:
+                area_value = candidate
+                break
+
+    if not area_value:
+        for k, v in normalized_source.items():
+            if ("area" in k or "location" in k or "city" in k) and v:
+                candidate = clean_value(v)
+                if candidate:
+                    area_value = candidate
+                    break
 
     return {
         "campaign_id": campaign_id,
         "source_lead_id": source_lead_id,
-        "full_name": clean_value(source.get("full_name")),
+        "full_name": get_canonical("full_name"),
         "phone_number": phone,
         "email": email,
-        "area": clean_value(
-            source.get(
-                "which_area_do_you_need_the_cleaning_service_in?"
-            )
+        "area": area_value,
+        "created_time": parse_created_time(get_canonical("created_time")),
+        "platform": clean_value(
+            normalized_source.get("platform")
         ),
-        "created_time": parse_created_time(
-            clean_value(source.get("created_time"))
+        "meta_campaign_id": clean_value(
+            normalized_source.get("campaign_id") or normalized_source.get("meta_campaign_id")
         ),
-        "platform": clean_value(source.get("platform")),
-        "meta_campaign_id": clean_value(source.get("campaign_id")),
-        "meta_campaign_name": clean_value(source.get("campaign_name")),
-        "ad_id": clean_value(source.get("ad_id")),
-        "ad_name": clean_value(source.get("ad_name")),
-        "adset_id": clean_value(source.get("adset_id")),
-        "adset_name": clean_value(source.get("adset_name")),
-        "form_id": clean_value(source.get("form_id")),
-        "form_name": clean_value(source.get("form_name")),
-        "source_status": clean_value(source.get("lead_status")),
-        "priority": clean_value(source.get("Priority")),
-        "raw_data": source,
+        "meta_campaign_name": clean_value(
+            normalized_source.get("campaign_name") or normalized_source.get("meta_campaign_name")
+        ),
+        "ad_id": clean_value(normalized_source.get("ad_id")),
+        "ad_name": clean_value(normalized_source.get("ad_name")),
+        "adset_id": clean_value(normalized_source.get("adset_id")),
+        "adset_name": clean_value(normalized_source.get("adset_name")),
+        "form_id": clean_value(normalized_source.get("form_id")),
+        "form_name": clean_value(normalized_source.get("form_name")),
+        "source_status": clean_value(
+            normalized_source.get("lead_status") or normalized_source.get("source_status")
+        ),
+        "priority": clean_value(
+            normalized_source.get("priority")
+        ),
+        "raw_data": raw_data,
     }
 
 
@@ -216,11 +264,11 @@ class LeadSyncService:
         lock_acquired = False
 
         try:
-            # 1. Retrieve and validate campaign.
+            # 1. Retrieve and validate campaign and client status.
             campaign_response = (
                 self.db.table("campaigns")
                 .select(
-                    "id,name,status,sheet_url,spreadsheet_id,worksheet_gid"
+                    "id,name,status,client_id,sheet_url,spreadsheet_id,worksheet_gid,clients!inner(status)"
                 )
                 .eq("id", campaign_id)
                 .single()
@@ -235,6 +283,26 @@ class LeadSyncService:
             if campaign["status"] != "active":
                 raise ValueError(
                     "Only active campaigns can be synchronized."
+                )
+
+            client_info = campaign.get("clients")
+            if isinstance(client_info, list) and client_info:
+                client_status = client_info[0].get("status")
+            elif isinstance(client_info, dict):
+                client_status = client_info.get("status")
+            else:
+                client_resp = (
+                    self.db.table("clients")
+                    .select("status")
+                    .eq("id", campaign.get("client_id"))
+                    .single()
+                    .execute()
+                )
+                client_status = client_resp.data.get("status") if client_resp.data else None
+
+            if client_status != "active":
+                raise ValueError(
+                    "Cannot synchronize a campaign belonging to an inactive client."
                 )
 
             # 2. Acquire database-level campaign lock.
@@ -315,15 +383,12 @@ class LeadSyncService:
                 for header in sheet_rows[0]
             ]
 
-            required_headers = {
-                "id",
-                "full_name",
-                "phone_number",
-                "email",
-                "created_time",
-            }
-
-            missing_headers = required_headers - set(headers)
+            normalized_headers = [normalize_header(h) for h in headers]
+            missing_headers = [
+                field
+                for field, aliases in REQUIRED_CANONICAL_FIELDS.items()
+                if not any(alias in normalized_headers for alias in aliases)
+            ]
 
             if missing_headers:
                 raise ValueError(

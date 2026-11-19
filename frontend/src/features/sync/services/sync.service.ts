@@ -1,9 +1,6 @@
-import { supabase } from "../../../lib/supabase";
-import type { Campaign } from "../../campaigns/types/campaign.types";
-
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"
-).replace(/\/+$/, "");
+import { API_BASE_URL } from "../../../lib/api.ts";
+import { supabase } from "../../../lib/supabase.ts";
+import type { Campaign } from "../../campaigns/types/campaign.types.ts";
 
 export type SyncTriggerType = "manual" | "scheduled" | "legacy";
 export type SyncStatus = "running" | "success" | "failed";
@@ -62,6 +59,21 @@ async function authorizedFetch<T>(
   return payload as T;
 }
 
+export interface SheetVerificationResult {
+  success: boolean;
+  spreadsheet_title: string;
+  spreadsheet_id: string;
+  service_account_email: string;
+  worksheets: Array<{ title: string; gid: string; index: number }>;
+  selected_worksheet: string;
+  selected_gid: string;
+  total_rows_including_header: number;
+  headers: string[];
+  sample_rows: unknown[][];
+  valid_headers: boolean;
+  missing_headers: string[];
+}
+
 export const syncService = {
   async getCampaignHistory(campaignId: string): Promise<CampaignSyncHistory> {
     return authorizedFetch<CampaignSyncHistory>(
@@ -73,6 +85,16 @@ export const syncService = {
     return authorizedFetch<Record<string, unknown>>(
       `/api/admin/campaigns/${encodeURIComponent(campaignId)}/sync`,
       { method: "POST" }
+    );
+  },
+
+  async verifySpreadsheet(sheetUrl: string): Promise<SheetVerificationResult> {
+    return authorizedFetch<SheetVerificationResult>(
+      "/api/admin/campaigns/verify-sheet",
+      {
+        method: "POST",
+        body: JSON.stringify({ sheet_url: sheetUrl }),
+      }
     );
   },
 };

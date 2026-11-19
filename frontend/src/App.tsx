@@ -1,34 +1,16 @@
 import { Routes, Route, Navigate, Link } from "react-router-dom";
 
 import LoginPage from "./features/auth/LoginPage";
+import ClientLoginPage from "./features/auth/ClientLoginPage";
 import ProtectedRoute from "./features/auth/ProtectedRoute";
 import AdminLayout from "./layouts/AdminLayout";
-import LogoutButton from "./features/auth/LogoutButton";
 
 import ClientListPage from "./features/clients/pages/ClientListPage";
+import ClientWorkspacePage from "./features/clients/pages/ClientWorkspacePage";
 import CampaignListPage from "./features/campaigns/pages/CampaignListPage";
 import AdminSyncDashboard from "./features/sync/pages/AdminSyncDashboard";
 import AdminLeadManagementPage from "./features/leads/pages/AdminLeadManagementPage";
-
-function ClientDashboard() {
-  return (
-    <div className="min-h-screen bg-slate-100 p-10">
-      <div className="flex items-center justify-between rounded-xl bg-white p-6 shadow-sm">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Client Dashboard
-          </h1>
-
-          <p className="mt-2 text-slate-600">
-            View campaigns and manage leads.
-          </p>
-        </div>
-
-        <LogoutButton />
-      </div>
-    </div>
-  );
-}
+import ClientDashboardPage from "./features/client-portal/pages/ClientDashboardPage";
 
 function NotFoundPage() {
   return (
@@ -60,6 +42,11 @@ function App() {
         element={<LoginPage />}
       />
 
+      <Route
+        path="/client/login"
+        element={<ClientLoginPage />}
+      />
+
       {/* Admin Portal */}
       <Route
         path="/admin"
@@ -71,12 +58,17 @@ function App() {
       >
         <Route
           index
-          element={<AdminSyncDashboard />}
+          element={<ClientListPage />}
         />
 
         <Route
           path="clients"
-          element={<ClientListPage />}
+          element={<Navigate to="/admin" replace />}
+        />
+
+        <Route
+          path="clients/:id"
+          element={<ClientWorkspacePage />}
         />
 
         <Route
@@ -88,6 +80,11 @@ function App() {
           path="leads"
           element={<AdminLeadManagementPage />}
         />
+
+        <Route
+          path="sync"
+          element={<AdminSyncDashboard />}
+        />
       </Route>
 
       {/* Client Portal */}
@@ -95,7 +92,7 @@ function App() {
         path="/client"
         element={
           <ProtectedRoute allowedRole="client">
-            <ClientDashboard />
+            <ClientDashboardPage />
           </ProtectedRoute>
         }
       />

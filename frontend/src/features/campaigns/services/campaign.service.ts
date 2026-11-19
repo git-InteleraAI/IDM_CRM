@@ -1,9 +1,9 @@
-import { supabase } from "../../../lib/supabase";
+import { supabase } from "../../../lib/supabase.ts";
 import type {
   Campaign,
   CampaignInput,
   CampaignStatus,
-} from "../types/campaign.types";
+} from "../types/campaign.types.ts";
 
 export const campaignService = {
   extractSpreadsheetDetails(sheetUrl: string): {
@@ -33,9 +33,17 @@ export const campaignService = {
       throw new Error("Unable to extract the Google Spreadsheet ID.");
     }
 
+    let worksheetGid = url.searchParams.get("gid");
+    if (!worksheetGid && url.hash) {
+      const hashMatch = url.hash.match(/gid=([0-9]+)/);
+      if (hashMatch) {
+        worksheetGid = hashMatch[1];
+      }
+    }
+
     return {
       spreadsheetId: match[1],
-      worksheetGid: url.searchParams.get("gid"),
+      worksheetGid,
     };
   },
 
@@ -119,7 +127,6 @@ export const campaignService = {
     const { data, error } = await supabase
       .from("campaigns")
       .update({
-        client_id: input.client_id,
         name,
         status: input.status,
         sheet_url: input.sheet_url.trim(),
@@ -162,5 +169,26 @@ export const campaignService = {
     if (error) throw error;
 
     return data as Campaign;
+  },
+
+  async deleteCampaign(campaignId: string): Promise<void> {
+    const { error } = await supabase
+      .from("campaigns")
+      .delete()
+      .eq("id", campaignId);
+
+    if (error) {
+      if (
+        error.code === "23503" ||
+        error.message?.includes("foreign key") ||
+        error.message?.includes("violates foreign key constraint")
+      ) {
+        throw new Error(
+          "Cannot delete this campaign because it already contains imported leads. To archive it, change its status to 'Completed' instead."
+        );
+      }
+
+      throw error;
+    }
   },
 };

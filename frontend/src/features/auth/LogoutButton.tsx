@@ -2,7 +2,12 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "./AuthContext";
 
-export default function LogoutButton() {
+interface LogoutButtonProps {
+  className?: string;
+  children?: React.ReactNode;
+}
+
+export default function LogoutButton({ className, children }: LogoutButtonProps) {
   const { logout } = useAuth();
   const navigate = useNavigate();
 
@@ -33,9 +38,12 @@ export default function LogoutButton() {
         type="button"
         onClick={handleLogout}
         disabled={loading}
-        className="rounded-lg bg-red-600 px-5 py-2 font-medium text-white transition hover:bg-red-700 disabled:opacity-60"
+        className={
+          className ||
+          "rounded-lg bg-red-600 px-5 py-2 font-medium text-white transition hover:bg-red-700 disabled:opacity-60"
+        }
       >
-        {loading ? "Logging out..." : "Logout"}
+        {loading ? "Logging out..." : children || "Logout"}
       </button>
 
       {error && (

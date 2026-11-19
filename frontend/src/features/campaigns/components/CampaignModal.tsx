@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { Client } from "../../clients/services/client.service";
+import { syncService, type SheetVerificationResult } from "../../sync/services/sync.service";
 import { campaignService } from "../services/campaign.service";
 import type {
   Campaign,
@@ -39,6 +40,39 @@ export default function CampaignModal({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verificationResult, setVerificationResult] =
+    useState<SheetVerificationResult | null>(null);
+  const [verificationError, setVerificationError] = useState<string | null>(
+    null
+  );
+
+  const handleTestConnection = async () => {
+    if (!sheetUrl.trim()) {
+      setVerificationError("Please enter a Google Sheets URL first.");
+      setVerificationResult(null);
+      return;
+    }
+
+    try {
+      setVerifying(true);
+      setVerificationError(null);
+      const result = await syncService.verifySpreadsheet(sheetUrl.trim());
+      setVerificationResult(result);
+      if (result.selected_gid && !worksheetGid) {
+        setWorksheetGid(result.selected_gid);
+      }
+    } catch (err) {
+      setVerificationResult(null);
+      setVerificationError(
+        err instanceof Error
+          ? err.message
+          : "Spreadsheet connection test failed."
+      );
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -61,6 +95,19 @@ export default function CampaignModal({
       intervalValue > 1440
     ) {
       setError("Sync interval must be between 5 and 1440 minutes.");
+      return;
+    }
+
+    if (
+      status === "active" &&
+      verificationResult &&
+      !verificationResult.valid_headers
+    ) {
+      setError(
+        `Cannot activate campaign: Missing required headers: ${verificationResult.missing_headers.join(
+          ", "
+        )}`
+      );
       return;
     }
 
@@ -105,7 +152,7 @@ export default function CampaignModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#292929]/50 backdrop-blur-xs p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();
@@ -116,16 +163,16 @@ export default function CampaignModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="campaign-modal-title"
-        className="my-auto w-full max-w-2xl rounded-2xl bg-white p-6 shadow-xl"
+        className="my-auto w-full max-w-2xl rounded-2xl bg-[#FFFFFF] p-6 shadow-xl border border-[#E7E2DA]"
       >
         <div className="mb-6">
           <h2
             id="campaign-modal-title"
-            className="text-xl font-bold text-slate-900"
+            className="text-xl font-semibold text-[#292929]"
           >
             {campaign ? "Edit Campaign" : "Create New Campaign"}
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-[#77716A]">
             Configure a client campaign and its Google Spreadsheet.
           </p>
         </div>
@@ -134,7 +181,7 @@ export default function CampaignModal({
           <div>
             <label
               htmlFor="campaign-client"
-              className="mb-2 block text-sm font-medium text-slate-700"
+              className="mb-2 block text-sm font-medium text-[#292929]"
             >
               Select Client
             </label>
@@ -145,7 +192,7 @@ export default function CampaignModal({
               onChange={(event) => setClientId(event.target.value)}
               disabled={submitting || Boolean(campaign)}
               required
-              className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="w-full rounded-lg border border-[#E7E2DA] bg-white px-4 py-2.5 text-sm text-[#292929] outline-none transition focus:border-[#B5090B] focus:ring-1 focus:ring-[#B5090B]"
             >
               <option value="">Choose a client</option>
               {activeClients.map((client) => (
@@ -155,7 +202,7 @@ export default function CampaignModal({
               ))}
             </select>
             {campaign && (
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-[#77716A]">
                 Client assignment cannot be changed after creation.
               </p>
             )}
@@ -164,7 +211,7 @@ export default function CampaignModal({
           <div>
             <label
               htmlFor="campaign-name"
-              className="mb-2 block text-sm font-medium text-slate-700"
+              className="mb-2 block text-sm font-medium text-[#292929]"
             >
               Campaign Name
             </label>
@@ -176,37 +223,86 @@ export default function CampaignModal({
               placeholder="e.g. November Lead Generation"
               required
               disabled={submitting}
-              className="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="w-full rounded-lg border border-[#E7E2DA] bg-white px-4 py-2.5 text-sm text-[#292929] outline-none transition focus:border-[#B5090B] focus:ring-1 focus:ring-[#B5090B] placeholder:text-[#77716A]"
             />
           </div>
 
           <div>
-            <label
-              htmlFor="campaign-sheet-url"
-              className="mb-2 block text-sm font-medium text-slate-700"
-            >
-              Google Sheets URL
-            </label>
+            <div className="mb-2 flex items-center justify-between">
+              <label
+                htmlFor="campaign-sheet-url"
+                className="block text-sm font-medium text-[#292929]"
+              >
+                Google Sheets URL
+              </label>
+              <button
+                type="button"
+                onClick={() => void handleTestConnection()}
+                disabled={submitting || verifying || !sheetUrl.trim()}
+                className="rounded-lg border border-[#B5090B]/30 bg-[#FBF2F2] px-2.5 py-1 text-xs font-semibold text-[#B5090B] hover:bg-[#FBF2F2]/80 disabled:cursor-not-allowed disabled:opacity-50 transition cursor-pointer"
+              >
+                {verifying ? "Testing..." : "Test Connection"}
+              </button>
+            </div>
             <input
               id="campaign-sheet-url"
               type="url"
               value={sheetUrl}
-              onChange={(event) => setSheetUrl(event.target.value)}
+              onChange={(event) => {
+                setSheetUrl(event.target.value);
+                setVerificationResult(null);
+                setVerificationError(null);
+              }}
               placeholder="https://docs.google.com/spreadsheets/d/..."
               required
               disabled={submitting}
-              className="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="w-full rounded-lg border border-[#E7E2DA] bg-white px-4 py-2.5 text-sm text-[#292929] outline-none transition focus:border-[#B5090B] focus:ring-1 focus:ring-[#B5090B] placeholder:text-[#77716A]"
             />
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-1 text-xs text-[#77716A]">
               One spreadsheet URL represents one portal campaign.
             </p>
+
+            {verificationError && (
+              <div className="mt-2 rounded-lg border border-[#B5090B]/30 bg-[#B5090B]/10 p-2.5 text-xs text-[#B5090B]">
+                <strong>Connection Error:</strong> {verificationError}
+              </div>
+            )}
+
+            {verificationResult && (
+              <div
+                className={`mt-2 rounded-lg p-2.5 text-xs border ${
+                  verificationResult.valid_headers
+                    ? "bg-[#16845B]/10 border-[#16845B]/30 text-[#16845B]"
+                    : "bg-[#D99127]/10 border-[#D99127]/30 text-[#D99127]"
+                }`}
+              >
+                <p className="font-semibold">
+                  ✓ Connected to &quot;{verificationResult.spreadsheet_title}&quot; (
+                  {verificationResult.selected_worksheet})
+                </p>
+                <p className="mt-1">
+                  Rows detected: {verificationResult.total_rows_including_header}
+                </p>
+                {verificationResult.valid_headers ? (
+                  <p className="mt-1 font-medium">
+                    ✓ All required columns present: id, full_name, phone_number,
+                    email, created_time
+                  </p>
+                ) : (
+                  <p className="mt-1 font-medium">
+                    ⚠ Missing required columns:{" "}
+                    {verificationResult.missing_headers.join(", ")}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid gap-5 sm:grid-cols-2">
             <div>
               <label
                 htmlFor="campaign-gid"
-                className="mb-2 block text-sm font-medium text-slate-700"
+                className="mb-2 block text-sm font-medium text-[#292929]"
               >
                 Worksheet GID (Optional)
               </label>
@@ -217,9 +313,9 @@ export default function CampaignModal({
                 onChange={(event) => setWorksheetGid(event.target.value)}
                 placeholder="e.g. 0"
                 disabled={submitting}
-                className="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                className="w-full rounded-lg border border-[#E7E2DA] bg-white px-4 py-2.5 text-sm text-[#292929] outline-none transition focus:border-[#B5090B] focus:ring-1 focus:ring-[#B5090B] placeholder:text-[#77716A]"
               />
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-[#77716A]">
                 Automatically extracted from URL when available.
               </p>
             </div>
@@ -227,7 +323,7 @@ export default function CampaignModal({
             <div>
               <label
                 htmlFor="campaign-interval"
-                className="mb-2 block text-sm font-medium text-slate-700"
+                className="mb-2 block text-sm font-medium text-[#292929]"
               >
                 Sync Interval (Minutes)
               </label>
@@ -241,7 +337,7 @@ export default function CampaignModal({
                 onChange={(event) => setInterval(event.target.value)}
                 required
                 disabled={submitting}
-                className="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                className="w-full rounded-lg border border-[#E7E2DA] bg-white px-4 py-2.5 text-sm text-[#292929] outline-none transition focus:border-[#B5090B] focus:ring-1 focus:ring-[#B5090B]"
               />
             </div>
           </div>
@@ -249,7 +345,7 @@ export default function CampaignModal({
           <div>
             <label
               htmlFor="campaign-status"
-              className="mb-2 block text-sm font-medium text-slate-700"
+              className="mb-2 block text-sm font-medium text-[#292929]"
             >
               Campaign Status
             </label>
@@ -260,26 +356,26 @@ export default function CampaignModal({
                 setStatus(event.target.value as CampaignStatus)
               }
               disabled={submitting}
-              className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="w-full rounded-lg border border-[#E7E2DA] bg-white px-4 py-2.5 text-sm text-[#292929] outline-none transition focus:border-[#B5090B] focus:ring-1 focus:ring-[#B5090B] cursor-pointer"
             >
               <option value="draft">Draft</option>
               <option value="active">Active</option>
-              <option value="completed">Completed</option>
+              {campaign && <option value="completed">Completed</option>}
             </select>
           </div>
 
           {error && (
-            <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+            <div className="rounded-lg border border-[#B5090B]/30 bg-[#B5090B]/10 p-3 text-sm text-[#B5090B]">
               {error}
             </div>
           )}
 
-          <div className="flex justify-end gap-3 border-t border-slate-100 pt-5">
+          <div className="flex justify-end gap-3 border-t border-[#E7E2DA] pt-5">
             <button
               type="button"
               onClick={onClose}
               disabled={submitting}
-              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border border-[#E7E2DA] bg-white px-4 py-2 text-sm font-medium text-[#292929] hover:bg-[#F3EFE8] transition cursor-pointer"
             >
               Cancel
             </button>
@@ -287,7 +383,7 @@ export default function CampaignModal({
             <button
               type="submit"
               disabled={submitting || activeClients.length === 0}
-              className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+              className="rounded-lg bg-[#B5090B] px-5 py-2 text-sm font-semibold text-white shadow-xs hover:bg-[#960709] disabled:cursor-not-allowed disabled:opacity-60 transition cursor-pointer"
             >
               {submitting
                 ? "Saving..."

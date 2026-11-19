@@ -38,6 +38,16 @@ export const authService = {
     return data.session;
   },
 
+  async resetPassword(email: string) {
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: `${window.location.origin}/client/login`,
+    });
+
+    if (error) {
+      throw error;
+    }
+  },
+
   onAuthStateChange(callback: (session: Session | null) => void) {
     const { data } = supabase.auth.onAuthStateChange(
       (_event, session) => {

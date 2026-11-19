@@ -45,10 +45,11 @@ def run_due_campaign_syncs():
         response = (
             db.table("campaigns")
             .select(
-                "id,name,status,last_synced_at,created_at,"
-                "sync_interval_minutes"
+                "id,name,status,client_id,last_synced_at,created_at,"
+                "sync_interval_minutes,clients!inner(status)"
             )
             .eq("status", "active")
+            .eq("clients.status", "active")
             .execute()
         )
 
@@ -164,5 +165,8 @@ def start_scheduler():
 
 def stop_scheduler():
     if scheduler.running:
-        scheduler.shutdown(wait=False)
-        logger.info("Automatic synchronization scheduler stopped.")
+        try:
+            scheduler.shutdown(wait=False)
+            logger.info("Automatic synchronization scheduler stopped.")
+        except Exception:
+            logger.exception("Error while stopping synchronization scheduler.")

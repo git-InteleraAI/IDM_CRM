@@ -2,6 +2,8 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from typing import Any
+
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -12,6 +14,21 @@ from app.core.config import settings
 GOOGLE_SHEETS_SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets.readonly"
 ]
+
+REQUIRED_CANONICAL_FIELDS = {
+    "id": {"id", "lead_id"},
+    "full_name": {"full_name", "name"},
+    "phone_number": {"phone_number", "phone", "contact_number"},
+    "email": {"email", "email_address"},
+    "created_time": {"created_time", "created_at", "date_created"},
+}
+
+
+def normalize_header(header: Any) -> str:
+    """Normalize a spreadsheet column header into a canonical snake_case string."""
+    if header is None:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "_", str(header).strip().lower()).strip("_")
 
 
 class GoogleSheetsError(Exception):
@@ -186,6 +203,13 @@ class GoogleSheetsService:
 
         headers = rows[0] if rows else []
 
+        normalized_headers = [normalize_header(h) for h in headers]
+        missing_headers = [
+            field
+            for field, aliases in REQUIRED_CANONICAL_FIELDS.items()
+            if not any(alias in normalized_headers for alias in aliases)
+        ]
+
         return {
             "success": True,
             "spreadsheet_title": metadata["properties"]["title"],
@@ -197,4 +221,6 @@ class GoogleSheetsService:
             "total_rows_including_header": len(rows),
             "headers": headers,
             "sample_rows": rows[1:4],
+            "valid_headers": len(missing_headers) == 0,
+            "missing_headers": sorted(missing_headers),
         }

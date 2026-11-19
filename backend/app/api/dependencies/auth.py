@@ -55,11 +55,33 @@ def get_current_user(
                 detail="User role is not permitted.",
             )
 
-        if role == "client" and not client_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Client profile is missing its client assignment.",
+        if role == "client":
+            if not client_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Client profile is missing its client assignment.",
+                )
+
+            client_response = (
+                db.table("clients")
+                .select("id,status")
+                .eq("id", str(client_id))
+                .limit(1)
+                .execute()
             )
+            client_rows = client_response.data or []
+            if not client_rows:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Client record was not found.",
+                )
+
+            client_status = client_rows[0].get("status")
+            if client_status == "inactive":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Client account is deactivated. Please contact support.",
+                )
 
         return {
             "id": str(user.id),

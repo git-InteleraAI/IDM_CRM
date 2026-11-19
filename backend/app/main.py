@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,6 +8,8 @@ from app.core.config import settings
 from app.api.routes.admin_sync import router as admin_sync_router
 from app.api.routes.leads import router as leads_router
 from app.api.routes.admin_clients import router as admin_clients_router
+from app.api.routes.admin_calendar import router as admin_calendar_router
+from app.api.routes.admin_content import router as admin_content_router
 from app.api.routes.client_portal import router as client_portal_router
 from app.services.scheduler_service import (
     start_scheduler,
@@ -38,15 +41,19 @@ app = FastAPI(
 )
 
 
+cors_kwargs: dict[str, Any] = {
+    "allow_origins": settings.CORS_ORIGINS,
+    "allow_credentials": True,
+    "allow_methods": ["*"],
+    "allow_headers": ["*"],
+}
+
+if settings.CORS_ORIGIN_REGEX:
+    cors_kwargs["allow_origin_regex"] = settings.CORS_ORIGIN_REGEX
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    **cors_kwargs,
 )
 
 
@@ -70,4 +77,6 @@ def health_check():
 app.include_router(admin_sync_router)
 app.include_router(leads_router)
 app.include_router(admin_clients_router)
+app.include_router(admin_calendar_router)
+app.include_router(admin_content_router)
 app.include_router(client_portal_router)

@@ -1,8 +1,5 @@
+import { API_BASE_URL } from "../../../lib/api";
 import { supabase } from "../../../lib/supabase";
-
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"
-).replace(/\/+$/, "");
 
 export interface Lead {
   id: string;
@@ -23,6 +20,7 @@ export interface Lead {
   form_id: string | null;
   form_name: string | null;
   source_status: string | null;
+  workflow_status?: string | null;
   priority: string | null;
   call_done_date: string | null;
   response: string | null;
