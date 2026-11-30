@@ -33,6 +33,68 @@ export function isValidCallDoneDate(
 }
 
 /**
+ * Resolves a commitment metric safely.
+ * Returns the valid non-negative number if specified.
+ * Preserves 0 as a valid commitment.
+ * Returns null if missing, undefined, or null.
+ */
+export function resolveCommitment(commitment?: number | null): number | null {
+  if (typeof commitment === "number" && !Number.isNaN(commitment) && commitment >= 0) {
+    return commitment;
+  }
+  return null;
+}
+
+/**
+ * Calculates progress percentage (0 - 100) safely.
+ * When commitment is 0 or unassigned, returns 100 if actual > 0, else 0.
+ */
+export function calculateProgressPercent(
+  actual: number,
+  commitment?: number | null
+): number {
+  const safeActual = Math.max(0, typeof actual === "number" && !Number.isNaN(actual) ? actual : 0);
+  const resolved = resolveCommitment(commitment);
+
+  if (resolved === null || resolved === 0) {
+    return safeActual > 0 ? 100 : 0;
+  }
+  return Math.min(100, Math.round((safeActual / resolved) * 100));
+}
+
+export interface FormattedProgress {
+  actual: number;
+  commitment: number | null;
+  commitmentDisplay: string;
+  progressPercent: number;
+  progressLabel: string;
+}
+
+/**
+ * Formats commitment progress in the "Actual / Commitment" standard format.
+ * Preserves 0 commitments explicitly as "0" without falling back to alternate metrics.
+ * Displays "—" when commitment is genuinely unassigned (null/undefined).
+ */
+export function formatCommitmentProgress(
+  actual: number,
+  commitment?: number | null
+): FormattedProgress {
+  const safeActual = Math.max(0, typeof actual === "number" && !Number.isNaN(actual) ? actual : 0);
+  const resolved = resolveCommitment(commitment);
+  const commitmentDisplay = resolved !== null ? String(resolved) : "—";
+  const progressPercent = calculateProgressPercent(safeActual, resolved);
+  const progressLabel = `${safeActual} / ${commitmentDisplay}`;
+
+  return {
+    actual: safeActual,
+    commitment: resolved,
+    commitmentDisplay,
+    progressPercent,
+    progressLabel,
+  };
+}
+
+/**
  * Formats an onboarding date string (e.g. "2026-03-15") into "DD Month YYYY" (e.g. "15 March 2026").
  * Falls back safely if the value is missing or unparseable.
  */

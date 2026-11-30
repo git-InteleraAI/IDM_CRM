@@ -7,6 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.dependencies.auth import get_current_user
 from app.core.supabase_admin import get_supabase_admin_client
+from app.services.activity_formatter import (
+    build_lead_activity_groups,
+    parse_activity_record,
+    sanitize_lead_name,
+)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -205,8 +210,10 @@ def get_client_dashboard(
         )
         logo_url = client_data.get("logo_url")
         joining_date = client_data.get("joining_date")
-        reels_commitment = client_data.get("monthly_reels_commitment") or 0
-        posts_commitment = client_data.get("monthly_posts_commitment") or 0
+        raw_reels = client_data.get("monthly_reels_commitment")
+        reels_commitment = int(raw_reels) if raw_reels is not None else 0
+        raw_posts = client_data.get("monthly_posts_commitment")
+        posts_commitment = int(raw_posts) if raw_posts is not None else 0
 
         # Query calendar events count
         calendar_events_count = 0
@@ -255,7 +262,11 @@ def get_client_dashboard(
         reels_total_this_month = 0
         posts_total_this_month = 0
         try:
-            today = date.today()
+            try:
+                from zoneinfo import ZoneInfo
+                today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+            except Exception:
+                today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
             current_month = today.month
             current_year = today.year
             content_res = (
@@ -479,9 +490,21 @@ def get_client_lead(
             .execute()
         )
 
+        raw_activities = activities_result.data or []
+        for act in raw_activities:
+            parsed = parse_activity_record(
+                act.get("activity_type"),
+                act.get("description"),
+                act.get("created_at"),
+            )
+            act["activity_title"] = parsed["title"]
+            act["human_summary"] = parsed["summary"]
+            act["details"] = parsed["details"]
+            act["created_at_ist"] = parsed["created_at_ist"]
+
         return {
             "lead": lead,
-            "activities": activities_result.data or [],
+            "activities": raw_activities,
             "reminders": reminders_result.data or [],
         }
 
@@ -728,19 +751,20 @@ def list_client_activities(
         campaign_ids = [item["id"] for item in campaigns]
 
         if not campaign_ids:
-            return {"activities": []}
+            return {"lead_groups": [], "activities": []}
 
         leads_res = (
             db.table("leads")
-            .select("id,full_name,campaign_id")
+            .select("id,full_name,phone_number,created_at,call_done_date,workflow_status,response,campaign_id")
             .in_("campaign_id", campaign_ids)
             .execute()
         )
-        leads_map = {lead["id"]: lead for lead in (leads_res.data or [])}
+        leads = leads_res.data or []
+        leads_map = {lead["id"]: lead for lead in leads}
         lead_ids = list(leads_map.keys())
 
         if not lead_ids:
-            return {"activities": []}
+            return {"lead_groups": [], "activities": []}
 
         activities_res = (
             db.table("lead_activities")
@@ -751,12 +775,40 @@ def list_client_activities(
             .execute()
         )
 
+        reminders_res = (
+            db.table("reminders")
+            .select("id,lead_id,reminder_at,note,status,created_at,updated_at")
+            .in_("lead_id", lead_ids[:500])
+            .order("reminder_at", desc=False)
+            .execute()
+        )
+
         activities = activities_res.data or []
         for act in activities:
             lead = leads_map.get(act.get("lead_id"))
-            act["lead_name"] = lead.get("full_name") if lead else None
+            act["lead_name"] = sanitize_lead_name(lead.get("full_name")) if lead else "Name unavailable"
+            parsed = parse_activity_record(
+                act.get("activity_type"),
+                act.get("description"),
+                act.get("created_at"),
+            )
+            act["activity_title"] = parsed["title"]
+            act["human_summary"] = parsed["summary"]
+            act["details"] = parsed["details"]
+            act["created_at_ist"] = parsed["created_at_ist"]
 
-        return {"activities": activities}
+        reminders = reminders_res.data or []
+
+        lead_groups = build_lead_activity_groups(
+            leads=leads,
+            activities=activities,
+            reminders=reminders,
+        )
+
+        return {
+            "lead_groups": lead_groups,
+            "activities": activities,
+        }
 
     except HTTPException:
         raise

@@ -399,3 +399,74 @@ def test_cross_client_lead_update_returns_404():
             json={"call_done_date": "2026-12-01"},
         )
     assert response.status_code == 404
+
+
+# ============================================================================
+# 4. DASHBOARD REELS & POSTS COMMITMENT TESTS
+# ============================================================================
+
+def test_get_client_dashboard_returns_reels_and_posts_commitment():
+    """Client dashboard returns monthly_reels_commitment and monthly_posts_commitment accurately."""
+    app.dependency_overrides[get_current_user] = lambda: CLIENT_USER
+
+    mock_db = MagicMock()
+    mock_db.table("campaigns").select.return_value.eq.return_value.in_.return_value.order.return_value.execute.return_value = MagicMock(data=[])
+    mock_db.table("clients").select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+        data=[{
+            "id": MOCK_CLIENT_ID,
+            "name": "Test Client",
+            "business_name": "Test Client Corp",
+            "logo_url": None,
+            "joining_date": "2026-01-01",
+            "monthly_reels_commitment": 4,
+            "monthly_posts_commitment": 8,
+        }]
+    )
+    mock_db.table("client_calendar_events").select.return_value.eq.return_value.execute.return_value = MagicMock(count=0)
+    mock_db.table("content_items").select.return_value.eq.return_value.execute.return_value = MagicMock(
+        data=[
+            {"content_type": "reel", "status": "published", "created_at": datetime.now(timezone.utc).isoformat()},
+            {"content_type": "reel", "status": "editing", "created_at": datetime.now(timezone.utc).isoformat()},
+            {"content_type": "post", "status": "published", "created_at": datetime.now(timezone.utc).isoformat()},
+        ]
+    )
+
+    with patch("app.api.routes.client_portal.get_supabase_admin_client", return_value=mock_db):
+        response = client.get("/api/client-portal/dashboard")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["stats"]["monthly_reels_commitment"] == 4
+    assert data["stats"]["monthly_posts_commitment"] == 8
+    assert data["stats"]["reels_published_this_month"] == 1
+    assert data["stats"]["posts_published_this_month"] == 1
+
+
+def test_get_client_dashboard_preserves_zero_commitments():
+    """Zero commitments in clients table are preserved as 0 and not overwritten."""
+    app.dependency_overrides[get_current_user] = lambda: CLIENT_USER
+
+    mock_db = MagicMock()
+    mock_db.table("campaigns").select.return_value.eq.return_value.in_.return_value.order.return_value.execute.return_value = MagicMock(data=[])
+    mock_db.table("clients").select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+        data=[{
+            "id": MOCK_CLIENT_ID,
+            "name": "Zero Client",
+            "business_name": "Zero Client Corp",
+            "logo_url": None,
+            "joining_date": "2026-01-01",
+            "monthly_reels_commitment": 0,
+            "monthly_posts_commitment": 0,
+        }]
+    )
+    mock_db.table("client_calendar_events").select.return_value.eq.return_value.execute.return_value = MagicMock(count=0)
+    mock_db.table("content_items").select.return_value.eq.return_value.execute.return_value = MagicMock(data=[])
+
+    with patch("app.api.routes.client_portal.get_supabase_admin_client", return_value=mock_db):
+        response = client.get("/api/client-portal/dashboard")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["stats"]["monthly_reels_commitment"] == 0
+    assert data["stats"]["monthly_posts_commitment"] == 0
+

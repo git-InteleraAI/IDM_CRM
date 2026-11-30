@@ -65,6 +65,15 @@ export interface ClientDashboardData {
   stats: ClientDashboardStats;
 }
 
+export interface ClientActivityDetails {
+  call_done_date?: string | null;
+  call_done_date_formatted?: string | null;
+  response?: string | null;
+  workflow_status?: string | null;
+  comments?: string | null;
+  other_fields?: Record<string, string>;
+}
+
 export interface ClientActivityItem {
   id: string;
   lead_id: string;
@@ -73,6 +82,68 @@ export interface ClientActivityItem {
   created_by: string | null;
   created_at: string;
   lead_name?: string | null;
+  activity_title?: string;
+  human_summary?: string;
+  details?: ClientActivityDetails;
+  created_at_ist?: string;
+}
+
+export interface LeadFollowUpItem {
+  id: string;
+  sequence_number: number;
+  activity_type: string;
+  activity_title: string;
+  created_at: string;
+  created_at_ist: string;
+  summary: string;
+  call_done_date?: string | null;
+  call_done_date_formatted?: string | null;
+  response?: string | null;
+  workflow_status?: string | null;
+  comments?: string | null;
+  other_fields?: Record<string, string>;
+  description: string;
+}
+
+export interface LeadReminderItem {
+  id: string;
+  lead_id: string;
+  reminder_at: string;
+  reminder_at_ist: string;
+  note?: string | null;
+  status: "pending" | "completed" | "cancelled" | "overdue" | string;
+  status_label: string;
+  created_at: string;
+  updated_at: string;
+  is_completed: boolean;
+  is_overdue?: boolean;
+}
+
+export interface LeadActivityGroup {
+  lead_id: string;
+  lead_name: string;
+  phone_number?: string | null;
+  campaign_id?: string | null;
+  lead_created_at?: string | null;
+  lead_created_at_formatted?: string | null;
+  call_done_date?: string | null;
+  call_done_date_formatted?: string | null;
+  workflow_status?: string | null;
+  workflow_status_label?: string | null;
+  latest_response?: string | null;
+  latest_response_label?: string | null;
+  follow_up_count: number;
+  latest_activity_date?: string | null;
+  latest_activity_date_ist: string;
+  activities: LeadFollowUpItem[];
+  reminders: LeadReminderItem[];
+  has_reminders: boolean;
+  pending_reminders_count: number;
+}
+
+export interface ClientActivitiesResponse {
+  lead_groups?: LeadActivityGroup[];
+  activities: ClientActivityItem[];
 }
 
 export interface ClientCalendarEventItem {
@@ -142,6 +213,10 @@ export interface LeadActivity {
   description: string;
   created_by: string | null;
   created_at: string;
+  activity_title?: string;
+  human_summary?: string;
+  details?: ClientActivityDetails;
+  created_at_ist?: string;
 }
 
 export interface LeadReminder {

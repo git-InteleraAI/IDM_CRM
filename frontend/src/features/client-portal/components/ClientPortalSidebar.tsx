@@ -1,13 +1,9 @@
 import React from "react";
+import type { ClientPortalNavTab } from "../utils/clientNavigation.ts";
 
-export type ClientPortalNavTab =
-  | "dashboard"
-  | "campaigns"
-  | "reels_posts"
-  | "activity"
-  | "calendar";
+export type { ClientPortalNavTab };
 
-interface NavItemConfig {
+export interface NavItemConfig {
   id: string;
   tabKey?: ClientPortalNavTab;
   label: string;
@@ -21,7 +17,6 @@ interface ClientPortalSidebarProps {
   onSelectComingSoon: (featureName: string) => void;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
-  activeCampaignsCount?: number;
   clientName?: string;
   businessName?: string;
 }
@@ -44,69 +39,6 @@ const NAV_ITEMS: NavItemConfig[] = [
           strokeLinejoin="round"
           strokeWidth={2}
           d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"
-        />
-      </svg>
-    ),
-  },
-  {
-    id: "campaigns",
-    tabKey: "campaigns",
-    label: "Campaigns",
-    isFunctional: true,
-    icon: (active) => (
-      <svg
-        className={`h-4 w-4 ${active ? "text-white" : "text-slate-500 group-hover:text-slate-900"}`}
-        fill="none"
-        viewBox="0 0 24 24"
-        stroke="currentColor"
-      >
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth={2}
-          d="M11 5.882V19.24a1.76 1.76 0 01-3.417.592l-2.147-6.15M18 13a3 3 0 100-6M5.436 13.683A4.001 4.001 0 017 6h1.832c4.1 0 7.625-1.234 9.168-3v14c-1.543-1.766-5.067-3-9.168-3H7a3.988 3.988 0 01-1.564-.317z"
-        />
-      </svg>
-    ),
-  },
-  {
-    id: "reels_posts",
-    tabKey: "reels_posts",
-    label: "Reels & Posts",
-    isFunctional: true,
-    icon: (active) => (
-      <svg
-        className={`h-4 w-4 ${active ? "text-white" : "text-slate-500 group-hover:text-slate-900"}`}
-        fill="none"
-        viewBox="0 0 24 24"
-        stroke="currentColor"
-      >
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth={2}
-          d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"
-        />
-      </svg>
-    ),
-  },
-  {
-    id: "calendar",
-    tabKey: "calendar",
-    label: "Upcoming Events",
-    isFunctional: true,
-    icon: (active) => (
-      <svg
-        className={`h-4 w-4 ${active ? "text-white" : "text-slate-500 group-hover:text-slate-900"}`}
-        fill="none"
-        viewBox="0 0 24 24"
-        stroke="currentColor"
-      >
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth={2}
-          d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
         />
       </svg>
     ),
@@ -160,7 +92,6 @@ export const ClientPortalSidebar: React.FC<ClientPortalSidebarProps> = ({
   onSelectComingSoon,
   isOpenMobile,
   onCloseMobile,
-  activeCampaignsCount,
   clientName,
   businessName,
 }) => {
@@ -201,16 +132,6 @@ export const ClientPortalSidebar: React.FC<ClientPortalSidebarProps> = ({
               {item.icon(isActive)}
               <span className="truncate">{item.label}</span>
             </div>
-
-            {item.isFunctional && item.id === "campaigns" && typeof activeCampaignsCount === "number" && (
-              <span
-                className={`rounded-full px-2 py-0.5 text-2xs font-bold tabular-nums ${
-                  isActive ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-600"
-                }`}
-              >
-                {activeCampaignsCount}
-              </span>
-            )}
 
             {!item.isFunctional && (
               <span className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-wider text-slate-400 group-hover:border-slate-300 group-hover:text-slate-500">

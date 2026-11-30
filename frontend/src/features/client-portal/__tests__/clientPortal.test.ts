@@ -7,6 +7,8 @@ import type {
   ClientReminderWithLead,
 } from "../types/clientPortal.types.ts";
 import {
+  calculateProgressPercent,
+  formatCommitmentProgress,
   formatOnboardingDate,
   getTodayDateStringIST,
   handleReminderFetchFailure,
@@ -16,6 +18,7 @@ import {
   RefreshCoordinator,
   RequestSequencer,
   resolveCampaignEmptyState,
+  resolveCommitment,
   resolveInitialCampaignId,
   resolveLeadEmptyState,
 } from "../utils/clientDashboard.utils.ts";
@@ -24,6 +27,7 @@ import {
   buildCampaignLeadsParams,
   clientPortalService,
 } from "../services/clientPortal.service.ts";
+import { CLIENT_PORTAL_NAV_ITEMS } from "../utils/clientNavigation.ts";
 import { supabase } from "../../../lib/supabase.ts";
 
 const mockCampaigns: ClientCampaign[] = [
@@ -120,6 +124,133 @@ test("UNIT: isValidCallDoneDate enforces current or future date in business time
   // Malformed date strings are rejected
   assert.strictEqual(isValidCallDoneDate("not-a-date", refDate), false);
   assert.strictEqual(isValidCallDoneDate("2026/11/30", refDate), false);
+});
+
+test("UNIT: Client Portal Sidebar has exactly three entries (Dashboard, Activity, Invoices)", () => {
+  assert.strictEqual(CLIENT_PORTAL_NAV_ITEMS.length, 3, "Expected exactly 3 navigation items in Client Portal sidebar");
+
+  const [dashboard, activity, invoices] = CLIENT_PORTAL_NAV_ITEMS;
+
+  // 1. Dashboard – Functional
+  assert.strictEqual(dashboard.id, "dashboard");
+  assert.strictEqual(dashboard.tabKey, "dashboard");
+  assert.strictEqual(dashboard.label, "Dashboard");
+  assert.strictEqual(dashboard.isFunctional, true);
+
+  // 2. Activity – Functional
+  assert.strictEqual(activity.id, "activity");
+  assert.strictEqual(activity.tabKey, "activity");
+  assert.strictEqual(activity.label, "Activity");
+  assert.strictEqual(activity.isFunctional, true);
+
+  // 3. Invoices – Coming Soon (Non-functional)
+  assert.strictEqual(invoices.id, "invoices");
+  assert.strictEqual(invoices.label, "Invoices");
+  assert.strictEqual(invoices.isFunctional, false);
+
+  // Ensure removed entries are absent
+  const ids = CLIENT_PORTAL_NAV_ITEMS.map((item) => item.id);
+  assert.strictEqual(ids.includes("campaigns"), false, "Campaigns should not be in sidebar");
+  assert.strictEqual(ids.includes("reels_posts"), false, "Reels & Posts should not be in sidebar");
+  assert.strictEqual(ids.includes("calendar"), false, "Upcoming Events / Calendar should not be in sidebar");
+});
+
+test("UNIT: resolveCommitment correctly handles positive, zero, missing, and invalid numbers", () => {
+  // Positive numbers
+  assert.strictEqual(resolveCommitment(4), 4);
+  assert.strictEqual(resolveCommitment(12), 12);
+
+  // Valid zero commitment (MUST preserve 0, not replace with null or fallback)
+  assert.strictEqual(resolveCommitment(0), 0);
+
+  // Missing, null, undefined
+  assert.strictEqual(resolveCommitment(null), null);
+  assert.strictEqual(resolveCommitment(undefined), null);
+
+  // Invalid numbers
+  assert.strictEqual(resolveCommitment(-5), null);
+  assert.strictEqual(resolveCommitment(Number.NaN), null);
+});
+
+test("UNIT: calculateProgressPercent computes accurate progress and handles zero/missing commitments", () => {
+  // Normal progress
+  assert.strictEqual(calculateProgressPercent(2, 4), 50);
+  assert.strictEqual(calculateProgressPercent(0, 4), 0);
+  assert.strictEqual(calculateProgressPercent(4, 4), 100);
+
+  // Exceeding commitment is capped at 100%
+  assert.strictEqual(calculateProgressPercent(6, 4), 100);
+
+  // Zero commitment
+  assert.strictEqual(calculateProgressPercent(0, 0), 0);
+  assert.strictEqual(calculateProgressPercent(2, 0), 100);
+
+  // Missing / undefined commitment
+  assert.strictEqual(calculateProgressPercent(0, undefined), 0);
+  assert.strictEqual(calculateProgressPercent(3, undefined), 100);
+});
+
+test("UNIT: formatCommitmentProgress formats Actual / Commitment without replacing zero", () => {
+  // 1. Standard: Actual < Commitment
+  const res1 = formatCommitmentProgress(2, 4);
+  assert.deepStrictEqual(res1, {
+    actual: 2,
+    commitment: 4,
+    commitmentDisplay: "4",
+    progressPercent: 50,
+    progressLabel: "2 / 4",
+  });
+
+  // 2. Completed: Actual === Commitment
+  const res2 = formatCommitmentProgress(8, 8);
+  assert.deepStrictEqual(res2, {
+    actual: 8,
+    commitment: 8,
+    commitmentDisplay: "8",
+    progressPercent: 100,
+    progressLabel: "8 / 8",
+  });
+
+  // 3. Valid Zero Commitment: Actual === 0, Commitment === 0
+  // CRITICAL: 0 must NEVER be replaced by another number or list length
+  const res3 = formatCommitmentProgress(0, 0);
+  assert.deepStrictEqual(res3, {
+    actual: 0,
+    commitment: 0,
+    commitmentDisplay: "0",
+    progressPercent: 0,
+    progressLabel: "0 / 0",
+  });
+
+  // 4. Zero Commitment with delivered items
+  const res4 = formatCommitmentProgress(3, 0);
+  assert.deepStrictEqual(res4, {
+    actual: 3,
+    commitment: 0,
+    commitmentDisplay: "0",
+    progressPercent: 100,
+    progressLabel: "3 / 0",
+  });
+
+  // 5. Missing / undefined commitment
+  const res5 = formatCommitmentProgress(1, undefined);
+  assert.deepStrictEqual(res5, {
+    actual: 1,
+    commitment: null,
+    commitmentDisplay: "—",
+    progressPercent: 100,
+    progressLabel: "1 / —",
+  });
+
+  // 6. Null commitment with zero actual
+  const res6 = formatCommitmentProgress(0, null);
+  assert.deepStrictEqual(res6, {
+    actual: 0,
+    commitment: null,
+    commitmentDisplay: "—",
+    progressPercent: 0,
+    progressLabel: "0 / —",
+  });
 });
 
 test("UNIT: resolveInitialCampaignId selects appropriate campaign based on state", () => {

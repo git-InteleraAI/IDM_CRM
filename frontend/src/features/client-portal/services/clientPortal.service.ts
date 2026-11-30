@@ -1,6 +1,7 @@
 import { API_BASE_URL } from "../../../lib/api.ts";
 import { supabase } from "../../../lib/supabase.ts";
 import type {
+  ClientActivitiesResponse,
   ClientActivityItem,
   ClientCalendarEventItem,
   ClientCampaign,
@@ -9,10 +10,12 @@ import type {
   ClientReminderWithLead,
   ContentItem,
   CreateReminderInput,
+  LeadActivityGroup,
   LeadDetailData,
   LeadReminder,
   UpdateLeadInput,
 } from "../types/clientPortal.types.ts";
+import { groupActivitiesByLead } from "../utils/activityFormatter.ts";
 
 async function authorizedFetch<T>(
   path: string,
@@ -172,10 +175,20 @@ export const clientPortalService = {
   },
 
   async getClientActivities(limit = 50): Promise<ClientActivityItem[]> {
-    const data = await authorizedFetch<{ activities: ClientActivityItem[] }>(
+    const data = await authorizedFetch<ClientActivitiesResponse>(
       `/api/client-portal/activities?limit=${limit}`
     );
     return data.activities || [];
+  },
+
+  async getClientLeadActivityGroups(limit = 100): Promise<LeadActivityGroup[]> {
+    const data = await authorizedFetch<ClientActivitiesResponse>(
+      `/api/client-portal/activities?limit=${limit}`
+    );
+    if (data.lead_groups && data.lead_groups.length > 0) {
+      return data.lead_groups;
+    }
+    return groupActivitiesByLead(data.activities || []);
   },
 
   async getClientCalendarEvents(): Promise<ClientCalendarEventItem[]> {

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import gsap from "gsap";
 import { useIstGreeting } from "../hooks/useIstGreeting.ts";
 import {
+  formatCommitmentProgress,
   formatOnboardingDate,
   getTodayDateStringIST,
   isValidCallDoneDate,
@@ -19,7 +20,6 @@ import type {
   UpdateLeadInput,
 } from "../types/clientPortal.types.ts";
 import { RESPONSE_LABEL_MAP } from "../types/clientPortal.types.ts";
-import type { ClientPortalNavTab } from "./ClientPortalSidebar.tsx";
 import {
   formatISODate,
 } from "../../calendar/utils/calendar.utils.ts";
@@ -37,7 +37,6 @@ interface ClientBentoDashboardProps {
   joiningDate?: string | null;
   stats?: ClientDashboardStats;
   campaigns: ClientCampaign[];
-  onNavigateTab: (tab: ClientPortalNavTab) => void;
   onOpenActivity?: (lead: ClientLead) => void;
   onOpenReminder?: (lead: ClientLead) => void;
   onUpdateLead?: (leadId: string, input: UpdateLeadInput) => Promise<void>;
@@ -86,7 +85,6 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
   joiningDate,
   stats,
   campaigns,
-  onNavigateTab,
   onOpenActivity,
   onOpenReminder,
 }) => {
@@ -262,8 +260,32 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
     [contentItems]
   );
 
-  const reelsCount = reelsList.length || stats?.monthly_reels_commitment || 0;
-  const postsCount = postsList.length || stats?.monthly_posts_commitment || 0;
+  // Actual published counts (using stats or filtering loaded content items)
+  const publishedReelsCount = useMemo(() => {
+    if (typeof stats?.reels_published_this_month === "number") {
+      return stats.reels_published_this_month;
+    }
+    return reelsList.filter((r) => r.status === "published").length;
+  }, [stats, reelsList]);
+
+  const publishedPostsCount = useMemo(() => {
+    if (typeof stats?.posts_published_this_month === "number") {
+      return stats.posts_published_this_month;
+    }
+    return postsList.filter((p) => p.status === "published").length;
+  }, [stats, postsList]);
+
+  // Formatted commitment progress (Actual / Commitment with safe zero handling)
+  const reelsProgress = useMemo(
+    () => formatCommitmentProgress(publishedReelsCount, stats?.monthly_reels_commitment),
+    [publishedReelsCount, stats]
+  );
+
+  const postsProgress = useMemo(
+    () => formatCommitmentProgress(publishedPostsCount, stats?.monthly_posts_commitment),
+    [publishedPostsCount, stats]
+  );
+
   const campaignsCount = campaigns.length;
   const totalLeadsCount =
     stats?.total_leads ||
@@ -493,13 +515,35 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
             </div>
           </div>
           <div className="my-2">
-            <span
-              className={`text-2xl font-black tracking-tight tabular-nums sm:text-3xl ${
-                activeDashboardTab === "reels" ? "text-white" : "text-slate-900"
+            <div className="flex items-baseline gap-1.5">
+              <span
+                className={`text-2xl font-black tracking-tight tabular-nums sm:text-3xl ${
+                  activeDashboardTab === "reels" ? "text-white" : "text-slate-900"
+                }`}
+              >
+                {reelsProgress.actual}
+              </span>
+              <span
+                className={`text-xs font-bold tabular-nums ${
+                  activeDashboardTab === "reels" ? "text-slate-300" : "text-slate-400"
+                }`}
+              >
+                / {reelsProgress.commitmentDisplay}
+              </span>
+            </div>
+            {/* Progress indicator */}
+            <div
+              className={`mt-2 h-1.5 w-full overflow-hidden rounded-full ${
+                activeDashboardTab === "reels" ? "bg-white/20" : "bg-slate-100"
               }`}
             >
-              {reelsCount}
-            </span>
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  activeDashboardTab === "reels" ? "bg-rose-400" : "bg-rose-500"
+                }`}
+                style={{ width: `${reelsProgress.progressPercent}%` }}
+              />
+            </div>
           </div>
           <div
             className={`flex items-center justify-between border-t pt-2 text-3xs font-semibold ${
@@ -508,7 +552,7 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
                 : "border-slate-100 text-slate-500"
             }`}
           >
-            <span>Instagram videos</span>
+            <span>{reelsProgress.actual} published · {reelsProgress.progressPercent}%</span>
             <span
               className={`font-bold transition-transform ${
                 activeDashboardTab === "reels"
@@ -570,13 +614,35 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
             </div>
           </div>
           <div className="my-2">
-            <span
-              className={`text-2xl font-black tracking-tight tabular-nums sm:text-3xl ${
-                activeDashboardTab === "posts" ? "text-white" : "text-slate-900"
+            <div className="flex items-baseline gap-1.5">
+              <span
+                className={`text-2xl font-black tracking-tight tabular-nums sm:text-3xl ${
+                  activeDashboardTab === "posts" ? "text-white" : "text-slate-900"
+                }`}
+              >
+                {postsProgress.actual}
+              </span>
+              <span
+                className={`text-xs font-bold tabular-nums ${
+                  activeDashboardTab === "posts" ? "text-slate-300" : "text-slate-400"
+                }`}
+              >
+                / {postsProgress.commitmentDisplay}
+              </span>
+            </div>
+            {/* Progress indicator */}
+            <div
+              className={`mt-2 h-1.5 w-full overflow-hidden rounded-full ${
+                activeDashboardTab === "posts" ? "bg-white/20" : "bg-slate-100"
               }`}
             >
-              {postsCount}
-            </span>
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  activeDashboardTab === "posts" ? "bg-rose-400" : "bg-rose-500"
+                }`}
+                style={{ width: `${postsProgress.progressPercent}%` }}
+              />
+            </div>
           </div>
           <div
             className={`flex items-center justify-between border-t pt-2 text-3xs font-semibold ${
@@ -585,7 +651,7 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
                 : "border-slate-100 text-slate-500"
             }`}
           >
-            <span>Static & carousels</span>
+            <span>{postsProgress.actual} published · {postsProgress.progressPercent}%</span>
             <span
               className={`font-bold transition-transform ${
                 activeDashboardTab === "posts"
@@ -842,12 +908,13 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
           <div className="space-y-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 pb-4">
               <div>
-                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-                  Instagram Reels
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Video production workflow, editing statuses, and live published
-                  links
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                    Instagram Reels
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Video production workflow, editing statuses, and live published links ({reelsProgress.actual} of {reelsProgress.commitmentDisplay} published)
                 </p>
               </div>
 
@@ -997,12 +1064,13 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
           <div className="space-y-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 pb-4">
               <div>
-                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-                  Instagram Feed Posts
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Graphic carousels and static feed content scheduled for
-                  publication
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                    Instagram Feed Posts
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Graphic carousels and static feed content scheduled for publication ({postsProgress.actual} of {postsProgress.commitmentDisplay} published)
                 </p>
               </div>
 
@@ -1242,10 +1310,10 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
             <div className="pt-2 border-t border-slate-100 flex justify-end">
               <button
                 type="button"
-                onClick={() => onNavigateTab("campaigns")}
+                onClick={() => setActiveDashboardTab("leads")}
                 className="text-xs font-semibold text-slate-500 hover:text-slate-800 transition cursor-pointer"
               >
-                Open Dedicated Campaigns View &rarr;
+                View Campaign Leads &rarr;
               </button>
             </div>
           </div>

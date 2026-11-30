@@ -11,6 +11,7 @@ import {
   getTodayDateStringIST,
   isValidCallDoneDate,
 } from "../utils/clientDashboard.utils";
+import { formatActivityItem } from "../utils/activityFormatter.ts";
 
 interface LeadActivityModalProps {
   lead: ClientLead;
@@ -328,18 +329,29 @@ export const LeadActivityModal: React.FC<LeadActivityModalProps> = ({
               <p className="text-xs text-slate-400 italic">No prior updates recorded for this lead.</p>
             ) : (
               <div className="max-h-40 overflow-y-auto space-y-2 pr-1">
-                {activities.map((act) => (
-                  <div
-                    key={act.id}
-                    className="rounded-lg bg-slate-50 p-2.5 text-2xs text-slate-600 border border-slate-100"
-                  >
-                    <div className="flex items-center justify-between pb-1 mb-1 border-b border-slate-200/60 font-semibold text-slate-700">
-                      <span className="capitalize">{act.activity_type.replace(/_/g, " ")}</span>
-                      <span className="text-slate-400 font-normal">{formatDate(act.created_at)}</span>
+                {activities.map((act) => {
+                  const formatted = formatActivityItem({
+                    ...act,
+                    lead_name: lead.full_name,
+                  });
+                  return (
+                    <div
+                      key={act.id}
+                      className="rounded-lg bg-slate-50 p-2.5 text-2xs text-slate-600 border border-slate-100"
+                    >
+                      <div className="flex items-center justify-between pb-1 mb-1 border-b border-slate-200/60 font-semibold text-slate-700">
+                        <span className="capitalize">{formatted.title}</span>
+                        <span className="text-slate-400 font-normal">{formatted.createdAtIst}</span>
+                      </div>
+                      <div className="text-slate-700 font-medium">{formatted.summary}</div>
+                      {formatted.comments && (
+                        <div className="mt-1 text-slate-600 italic bg-white p-1.5 rounded border border-slate-100">
+                          {formatted.comments}
+                        </div>
+                      )}
                     </div>
-                    <div className="text-slate-600 break-words">{act.description}</div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
