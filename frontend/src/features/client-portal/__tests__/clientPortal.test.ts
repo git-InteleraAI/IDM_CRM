@@ -8,9 +8,11 @@ import type {
 } from "../types/clientPortal.types.ts";
 import {
   formatOnboardingDate,
+  getTodayDateStringIST,
   handleReminderFetchFailure,
   handleReminderFetchStart,
   handleReminderFetchSuccess,
+  isValidCallDoneDate,
   RefreshCoordinator,
   RequestSequencer,
   resolveCampaignEmptyState,
@@ -75,6 +77,49 @@ test("UNIT: formatOnboardingDate formats dates to DD Month Year or safe fallback
 
   // Custom non-date string preserved
   assert.strictEqual(formatOnboardingDate("Q1 2026"), "Q1 2026");
+});
+
+test("UNIT: getTodayDateStringIST returns YYYY-MM-DD in Asia/Kolkata timezone", () => {
+  // 1. Fixed UTC instant crossing into next day in IST (+5:30)
+  // 2026-11-29 20:00:00 UTC -> 2026-11-30 01:30:00 IST
+  const lateEveningUtc = new Date("2026-11-29T20:00:00Z");
+  assert.strictEqual(getTodayDateStringIST(lateEveningUtc), "2026-11-30");
+
+  // 2. Fixed UTC instant still in previous day in IST
+  // 2026-11-29 18:00:00 UTC -> 2026-11-29 23:30:00 IST
+  const earlierUtc = new Date("2026-11-29T18:00:00Z");
+  assert.strictEqual(getTodayDateStringIST(earlierUtc), "2026-11-29");
+
+  // 3. Default current date matches YYYY-MM-DD pattern
+  const currentIST = getTodayDateStringIST();
+  assert.match(currentIST, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test("UNIT: isValidCallDoneDate enforces current or future date in business timezone (IST)", () => {
+  // Reference date: 2026-11-30 in IST
+  const refDate = new Date("2026-11-30T10:00:00+05:30");
+
+  // Today (same day in IST) is allowed
+  assert.strictEqual(isValidCallDoneDate("2026-11-30", refDate), true);
+
+  // Future dates are allowed
+  assert.strictEqual(isValidCallDoneDate("2026-12-01", refDate), true);
+  assert.strictEqual(isValidCallDoneDate("2027-01-15", refDate), true);
+
+  // Yesterday and past dates are rejected
+  assert.strictEqual(isValidCallDoneDate("2026-11-29", refDate), false);
+  assert.strictEqual(isValidCallDoneDate("2026-01-01", refDate), false);
+  assert.strictEqual(isValidCallDoneDate("2020-05-10", refDate), false);
+
+  // Clearing / empty values are allowed (supports unsetting date)
+  assert.strictEqual(isValidCallDoneDate(null, refDate), true);
+  assert.strictEqual(isValidCallDoneDate(undefined, refDate), true);
+  assert.strictEqual(isValidCallDoneDate("", refDate), true);
+  assert.strictEqual(isValidCallDoneDate("   ", refDate), true);
+
+  // Malformed date strings are rejected
+  assert.strictEqual(isValidCallDoneDate("not-a-date", refDate), false);
+  assert.strictEqual(isValidCallDoneDate("2026/11/30", refDate), false);
 });
 
 test("UNIT: resolveInitialCampaignId selects appropriate campaign based on state", () => {

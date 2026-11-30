@@ -1,6 +1,38 @@
 import type { ClientCampaign } from "../types/clientPortal.types";
 
 /**
+ * Returns today's date formatted as YYYY-MM-DD in the Indian Standard Time (IST / Asia/Kolkata) timezone.
+ */
+export function getTodayDateStringIST(referenceDate: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(referenceDate);
+}
+
+/**
+ * Validates whether a Call Done Date string (YYYY-MM-DD) is allowed.
+ * Business Rule: A client must not be able to enter a Call Done Date earlier than the current date in IST.
+ * Empty or null values are valid (representing clearing the date).
+ */
+export function isValidCallDoneDate(
+  dateString?: string | null,
+  referenceDate: Date = new Date()
+): boolean {
+  if (!dateString || !dateString.trim()) {
+    return true; // Clearing date is permitted
+  }
+  const trimmed = dateString.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return false;
+  }
+  const todayStr = getTodayDateStringIST(referenceDate);
+  return trimmed >= todayStr;
+}
+
+/**
  * Formats an onboarding date string (e.g. "2026-03-15") into "DD Month YYYY" (e.g. "15 March 2026").
  * Falls back safely if the value is missing or unparseable.
  */

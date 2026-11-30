@@ -7,6 +7,10 @@ import type {
 } from "../types/clientPortal.types";
 import { LEAD_RESPONSE_OPTIONS } from "../types/clientPortal.types";
 import { clientPortalService } from "../services/clientPortal.service";
+import {
+  getTodayDateStringIST,
+  isValidCallDoneDate,
+} from "../utils/clientDashboard.utils";
 
 interface LeadActivityModalProps {
   lead: ClientLead;
@@ -76,9 +80,17 @@ export const LeadActivityModal: React.FC<LeadActivityModalProps> = ({
 
   if (!isOpen) return null;
 
+  const todayIST = getTodayDateStringIST();
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+
+    if (callDoneDate && !isValidCallDoneDate(callDoneDate)) {
+      setErrorMessage("Call Done Date cannot be earlier than today.");
+      return;
+    }
+
     setSubmitting(true);
 
     try {
@@ -87,7 +99,15 @@ export const LeadActivityModal: React.FC<LeadActivityModalProps> = ({
         response: response ? (response as LeadResponseValue) : null,
         workflow_status: workflowStatus,
         comments: comments.trim() ? comments.trim() : null,
+        activity_type: "call_follow_up",
       });
+
+      try {
+        const refreshedData = await clientPortalService.getLeadDetails(lead.id);
+        setActivities(refreshedData.activities || []);
+      } catch {
+        // Non-blocking history refresh
+      }
 
       onLeadUpdated();
       onClose();
@@ -218,6 +238,7 @@ export const LeadActivityModal: React.FC<LeadActivityModalProps> = ({
               <input
                 id="call-done-date"
                 type="date"
+                min={todayIST}
                 value={callDoneDate}
                 onChange={(e) => setCallDoneDate(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
@@ -306,16 +327,17 @@ export const LeadActivityModal: React.FC<LeadActivityModalProps> = ({
             ) : activities.length === 0 ? (
               <p className="text-xs text-slate-400 italic">No prior updates recorded for this lead.</p>
             ) : (
-              <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+              <div className="max-h-40 overflow-y-auto space-y-2 pr-1">
                 {activities.map((act) => (
                   <div
                     key={act.id}
-                    className="flex items-start justify-between rounded-lg bg-slate-50 p-2 text-2xs text-slate-600"
+                    className="rounded-lg bg-slate-50 p-2.5 text-2xs text-slate-600 border border-slate-100"
                   >
-                    <span>{act.description}</span>
-                    <span className="shrink-0 pl-2 text-slate-400">
-                      {formatDate(act.created_at)}
-                    </span>
+                    <div className="flex items-center justify-between pb-1 mb-1 border-b border-slate-200/60 font-semibold text-slate-700">
+                      <span className="capitalize">{act.activity_type.replace(/_/g, " ")}</span>
+                      <span className="text-slate-400 font-normal">{formatDate(act.created_at)}</span>
+                    </div>
+                    <div className="text-slate-600 break-words">{act.description}</div>
                   </div>
                 ))}
               </div>

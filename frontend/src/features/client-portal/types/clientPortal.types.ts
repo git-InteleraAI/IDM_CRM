@@ -181,6 +181,7 @@ export interface UpdateLeadInput {
   call_done_date?: string | null;
   response?: LeadResponseValue | null;
   comments?: string | null;
+  activity_type?: string;
 }
 
 export interface CreateReminderInput {

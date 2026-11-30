@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import gsap from "gsap";
 import { useIstGreeting } from "../hooks/useIstGreeting.ts";
-import { formatOnboardingDate } from "../utils/clientDashboard.utils.ts";
+import {
+  formatOnboardingDate,
+  getTodayDateStringIST,
+  isValidCallDoneDate,
+} from "../utils/clientDashboard.utils.ts";
 import { clientPortalService } from "../services/clientPortal.service.ts";
 import { ClientCalendarModal } from "./ClientCalendarModal.tsx";
 import type {
@@ -125,6 +129,48 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
   const [leadsPage, setLeadsPage] = useState(1);
   const [leadsTotalPages, setLeadsTotalPages] = useState(1);
   const [leadsTotalCount, setLeadsTotalCount] = useState(0);
+
+  const [updatingCallDateLeadId, setUpdatingCallDateLeadId] = useState<string | null>(null);
+  const [callDateError, setCallDateError] = useState<{ leadId: string; message: string } | null>(null);
+
+  const todayIST = getTodayDateStringIST();
+
+  const handleCallDateChange = async (leadId: string, newDate: string) => {
+    if (newDate && !isValidCallDoneDate(newDate)) {
+      setCallDateError({
+        leadId,
+        message: "Call Done Date cannot be earlier than today.",
+      });
+      return;
+    }
+
+    setCallDateError(null);
+    setUpdatingCallDateLeadId(leadId);
+
+    try {
+      const updates: UpdateLeadInput = {
+        call_done_date: newDate ? newDate : null,
+      };
+
+      await clientPortalService.updateLead(leadId, updates);
+
+      setCampaignLeads((prevLeads) =>
+        prevLeads.map((lead) =>
+          lead.id === leadId
+            ? { ...lead, call_done_date: newDate ? newDate : null }
+            : lead
+        )
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Failed to update Call Done Date. Please try again.";
+      setCallDateError({ leadId, message: msg });
+    } finally {
+      setUpdatingCallDateLeadId(null);
+    }
+  };
 
   // Reminders status filter
   const [reminderStatusFilter, setReminderStatusFilter] = useState<
@@ -1344,6 +1390,7 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
                           <th className="px-3.5 py-2.5">Lead Details</th>
                           <th className="px-3.5 py-2.5">Area</th>
                           <th className="px-3.5 py-2.5">Date</th>
+                          <th className="px-3.5 py-2.5">Call Done Date</th>
                           <th className="px-3.5 py-2.5">Response</th>
                           <th className="px-3.5 py-2.5">Comments</th>
                           <th className="px-3.5 py-2.5 text-right">Actions</th>
@@ -1375,6 +1422,43 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
 
                               <td className="px-3.5 py-3 text-slate-500 text-3xs">
                                 {formatDate(lead.created_time || lead.created_at)}
+                              </td>
+
+                              {/* Call Done Date (Editable) */}
+                              <td className="px-3.5 py-3 whitespace-nowrap">
+                                <div className="flex flex-col gap-0.5">
+                                  <div className="inline-flex items-center gap-1">
+                                    <input
+                                      type="date"
+                                      min={todayIST}
+                                      value={lead.call_done_date || ""}
+                                      disabled={updatingCallDateLeadId === lead.id}
+                                      onChange={(e) => handleCallDateChange(lead.id, e.target.value)}
+                                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-2xs text-slate-800 shadow-2xs outline-none focus:border-red-500 focus:ring-1 focus:ring-red-100 disabled:opacity-50 cursor-pointer"
+                                    />
+                                    {lead.call_done_date && (
+                                      <button
+                                        type="button"
+                                        disabled={updatingCallDateLeadId === lead.id}
+                                        onClick={() => handleCallDateChange(lead.id, "")}
+                                        title="Clear call date"
+                                        className="rounded p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer disabled:opacity-40"
+                                      >
+                                        &times;
+                                      </button>
+                                    )}
+                                    {updatingCallDateLeadId === lead.id && (
+                                      <span className="text-3xs text-slate-400 animate-pulse font-medium">
+                                        Saving...
+                                      </span>
+                                    )}
+                                  </div>
+                                  {callDateError?.leadId === lead.id && (
+                                    <span className="text-3xs text-rose-600 font-medium max-w-[140px] truncate">
+                                      {callDateError.message}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
 
                               <td className="px-3.5 py-3">

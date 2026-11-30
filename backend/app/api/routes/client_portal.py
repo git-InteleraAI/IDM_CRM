@@ -1,11 +1,14 @@
-from datetime import date, datetime, timezone
+import logging
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.dependencies.auth import get_current_user
 from app.core.supabase_admin import get_supabase_admin_client
+
+logger = logging.getLogger("uvicorn.error")
 
 
 router = APIRouter(
@@ -32,6 +35,24 @@ class LeadUpdate(BaseModel):
     call_done_date: date | None = None
     response: str | None = Field(default=None, max_length=30)
     comments: str | None = Field(default=None, max_length=5000)
+    activity_type: str | None = Field(default=None, max_length=50)
+
+    @field_validator("call_done_date")
+    @classmethod
+    def validate_call_done_date(cls, v: date | None) -> date | None:
+        if v is None:
+            return v
+        try:
+            from zoneinfo import ZoneInfo
+            today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        except Exception:
+            today_ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+
+        if v < today_ist:
+            raise ValueError(
+                f"Call Done Date cannot be earlier than today ({today_ist.isoformat()})."
+            )
+        return v
 
 
 class ReminderCreate(BaseModel):
@@ -486,7 +507,9 @@ def update_client_lead(
         lead = _get_client_lead(db, client_id, lead_id)
         changes = payload.model_dump(mode="json", exclude_unset=True)
 
-        if not changes:
+        custom_activity_type = changes.pop("activity_type", None)
+
+        if not changes and not custom_activity_type:
             raise HTTPException(
                 status_code=400,
                 detail="No lead changes were provided.",
@@ -502,6 +525,7 @@ def update_client_lead(
 
         changes["reviewed_at"] = datetime.now(timezone.utc).isoformat()
 
+        # 1. Update lead record in database
         (
             db.table("leads")
             .update(changes)
@@ -509,23 +533,76 @@ def update_client_lead(
             .execute()
         )
 
-        activity_parts = [
-            f"{key}: {value if value is not None else 'cleared'}"
-            for key, value in changes.items()
-            if key != "reviewed_at"
-        ]
+        # 2. Determine activity type
+        if custom_activity_type:
+            activity_type = custom_activity_type
+        elif "call_done_date" in changes and changes["call_done_date"]:
+            activity_type = "call_logged"
+        elif "workflow_status" in changes:
+            activity_type = "status_change"
+        else:
+            activity_type = "client_update"
 
+        # 3. Construct description preserving interaction details at submission time
+        if custom_activity_type == "call_follow_up":
+            activity_parts = []
+            call_date = changes.get("call_done_date", lead.get("call_done_date"))
+            activity_parts.append(f"call_done_date: {call_date if call_date else 'none'}")
+
+            resp = changes.get("response", lead.get("response"))
+            activity_parts.append(f"response: {resp if resp else 'not_contacted'}")
+
+            wf = changes.get("workflow_status", lead.get("workflow_status"))
+            activity_parts.append(f"workflow_status: {wf if wf else 'pending'}")
+
+            cmts = changes.get("comments", lead.get("comments"))
+            if cmts:
+                activity_parts.append(f"comments: {cmts}")
+        else:
+            activity_parts = [
+                f"{key}: {value if value is not None else 'cleared'}"
+                for key, value in changes.items()
+                if key != "reviewed_at"
+            ]
+
+        # 4. Insert activity record with atomic compensation
         if activity_parts:
-            (
-                db.table("lead_activities")
-                .insert({
-                    "lead_id": lead_id,
-                    "activity_type": "client_update",
-                    "description": "; ".join(activity_parts),
-                    "created_by": current_user["id"],
-                })
-                .execute()
-            )
+            try:
+                act_res = (
+                    db.table("lead_activities")
+                    .insert({
+                        "lead_id": lead_id,
+                        "activity_type": activity_type,
+                        "description": "; ".join(activity_parts),
+                        "created_by": current_user["id"],
+                    })
+                    .execute()
+                )
+                if not act_res.data:
+                    raise RuntimeError("Lead activity insert returned empty result.")
+            except Exception as act_err:
+                logger.error(
+                    "Failed to persist lead activity for lead %s: %s",
+                    lead_id,
+                    act_err,
+                )
+                # Compensating rollback: restore lead to prior state so partial update is not committed
+                (
+                    db.table("leads")
+                    .update({
+                        "workflow_status": lead.get("workflow_status"),
+                        "call_done_date": lead.get("call_done_date"),
+                        "response": lead.get("response"),
+                        "comments": lead.get("comments"),
+                        "reviewed_at": lead.get("reviewed_at"),
+                    })
+                    .eq("id", lead_id)
+                    .execute()
+                )
+                raise HTTPException(
+                    status_code=500,
+                    detail="Unable to save lead activity record.",
+                )
 
         updated_lead = _get_client_lead(db, client_id, lead_id)
         return {"message": "Lead updated successfully.", "lead": updated_lead}

@@ -4,7 +4,11 @@ import type {
   UpdateLeadInput,
   WorkflowStatus,
 } from "../types/clientPortal.types.ts";
-import { resolveLeadEmptyState } from "../utils/clientDashboard.utils.ts";
+import {
+  getTodayDateStringIST,
+  isValidCallDoneDate,
+  resolveLeadEmptyState,
+} from "../utils/clientDashboard.utils.ts";
 
 interface CampaignLeadTableProps {
   leads: ClientLead[];
@@ -47,6 +51,9 @@ export const CampaignLeadTable: React.FC<CampaignLeadTableProps> = ({
   const [editingCommentLead, setEditingCommentLead] = useState<ClientLead | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
   const [savingComment, setSavingComment] = useState(false);
+  const [dateError, setDateError] = useState<{ leadId: string; message: string } | null>(null);
+
+  const todayIST = getTodayDateStringIST();
 
   const formatLeadDate = (isoString?: string | null) => {
     if (!isoString) return "--";
@@ -88,11 +95,24 @@ export const CampaignLeadTable: React.FC<CampaignLeadTableProps> = ({
 
   const handleCallDateChange = async (leadId: string, newDate: string) => {
     if (!onUpdateLead || isArchiveView) return;
+    if (newDate && !isValidCallDoneDate(newDate)) {
+      setDateError({
+        leadId,
+        message: "Call Done Date cannot be earlier than today.",
+      });
+      return;
+    }
+    setDateError(null);
     try {
       setUpdatingLeadId(leadId);
       await onUpdateLead(leadId, { call_done_date: newDate || null });
     } catch (err) {
       console.error("Failed to update call done date:", err);
+      setDateError({
+        leadId,
+        message:
+          err instanceof Error ? err.message : "Failed to update call done date.",
+      });
     } finally {
       setUpdatingLeadId(null);
     }
@@ -362,24 +382,32 @@ export const CampaignLeadTable: React.FC<CampaignLeadTableProps> = ({
                           {lead.call_done_date || <span className="text-slate-400 italic">Not set</span>}
                         </span>
                       ) : (
-                        <div className="inline-flex items-center gap-1">
-                          <input
-                            type="date"
-                            value={lead.call_done_date || ""}
-                            disabled={isCurrentUpdating}
-                            onChange={(e) => handleCallDateChange(lead.id, e.target.value)}
-                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-2xs text-slate-800 shadow-2xs outline-none focus:border-red-500 focus:ring-1 focus:ring-red-100 disabled:opacity-50 cursor-pointer"
-                          />
-                          {lead.call_done_date && (
-                            <button
-                              type="button"
+                        <div className="flex flex-col gap-0.5">
+                          <div className="inline-flex items-center gap-1">
+                            <input
+                              type="date"
+                              min={todayIST}
+                              value={lead.call_done_date || ""}
                               disabled={isCurrentUpdating}
-                              onClick={() => handleCallDateChange(lead.id, "")}
-                              title="Clear call date"
-                              className="rounded p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
-                            >
-                              &times;
-                            </button>
+                              onChange={(e) => handleCallDateChange(lead.id, e.target.value)}
+                              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-2xs text-slate-800 shadow-2xs outline-none focus:border-red-500 focus:ring-1 focus:ring-red-100 disabled:opacity-50 cursor-pointer"
+                            />
+                            {lead.call_done_date && (
+                              <button
+                                type="button"
+                                disabled={isCurrentUpdating}
+                                onClick={() => handleCallDateChange(lead.id, "")}
+                                title="Clear call date"
+                                className="rounded p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer disabled:opacity-40"
+                              >
+                                &times;
+                              </button>
+                            )}
+                          </div>
+                          {dateError?.leadId === lead.id && (
+                            <span className="text-3xs text-rose-600 font-medium max-w-[140px] truncate">
+                              {dateError.message}
+                            </span>
                           )}
                         </div>
                       )}
