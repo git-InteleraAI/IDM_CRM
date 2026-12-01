@@ -359,69 +359,77 @@ def get_client_workspace_overview(
     """
     db = get_supabase_admin_client()
 
-    # 1. Fetch client
-    client_res = db.table("clients").select("*").eq("id", client_id).execute()
-    if not client_res.data:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Client not found.",
-        )
-    client_data = client_res.data[0]
+    try:
+        # 1. Fetch client
+        client_res = db.table("clients").select("*").eq("id", client_id).execute()
+        if not client_res.data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Client not found.",
+            )
+        client_data = client_res.data[0]
 
-    # 2. Campaigns for this client
-    campaigns_res = (
-        db.table("campaigns")
-        .select(
-            "id, name, status, sheet_url, spreadsheet_id, worksheet_gid, "
-            "sync_interval_minutes, last_synced_at, created_at, updated_at"
-        )
-        .eq("client_id", client_id)
-        .order("created_at", desc=True)
-        .execute()
-    )
-    campaigns = campaigns_res.data or []
-    campaign_ids = [c["id"] for c in campaigns]
-
-    # 3. Total leads and pending enquiries for this client
-    total_leads = 0
-    pending_leads = 0
-    if campaign_ids:
-        leads_res = (
-            db.table("leads")
-            .select("id, workflow_status")
-            .in_("campaign_id", campaign_ids)
+        # 2. Campaigns for this client
+        campaigns_res = (
+            db.table("campaigns")
+            .select(
+                "id, name, status, sheet_url, spreadsheet_id, worksheet_gid, "
+                "sync_interval_minutes, last_synced_at, created_at, updated_at"
+            )
+            .eq("client_id", client_id)
+            .order("created_at", desc=True)
             .execute()
         )
-        leads_data = leads_res.data or []
-        total_leads = len(leads_data)
-        pending_leads = sum(
-            1 for l in leads_data if l.get("workflow_status") == "pending"
-        )
+        campaigns = campaigns_res.data or []
+        campaign_ids = [c["id"] for c in campaigns]
 
-    # 4. Calendar events for this client
-    calendar_res = (
-        db.table("client_calendar_events")
-        .select(
-            "id, event_date, title, event_type, description, start_time, end_time"
-        )
-        .eq("client_id", client_id)
-        .order("event_date", desc=False)
-        .execute()
-    )
-    calendar_events = calendar_res.data or []
+        # 3. Total leads and pending enquiries for this client
+        total_leads = 0
+        pending_leads = 0
+        if campaign_ids:
+            leads_res = (
+                db.table("leads")
+                .select("id, workflow_status")
+                .in_("campaign_id", campaign_ids)
+                .execute()
+            )
+            leads_data = leads_res.data or []
+            total_leads = len(leads_data)
+            pending_leads = sum(
+                1 for l in leads_data if l.get("workflow_status") == "pending"
+            )
 
-    return {
-        "client": client_data,
-        "campaigns": campaigns,
-        "total_campaigns": len(campaigns),
-        "active_campaigns": sum(
-            1 for c in campaigns if c.get("status") == "active"
-        ),
-        "total_leads": total_leads,
-        "pending_leads": pending_leads,
-        "calendar_events": calendar_events,
-        "calendar_events_count": len(calendar_events),
-    }
+        # 4. Calendar events for this client
+        calendar_res = (
+            db.table("client_calendar_events")
+            .select(
+                "id, event_date, title, event_type, description, start_time, end_time"
+            )
+            .eq("client_id", client_id)
+            .order("event_date", desc=False)
+            .execute()
+        )
+        calendar_events = calendar_res.data or []
+
+        return {
+            "client": client_data,
+            "campaigns": campaigns,
+            "total_campaigns": len(campaigns),
+            "active_campaigns": sum(
+                1 for c in campaigns if c.get("status") == "active"
+            ),
+            "total_leads": total_leads,
+            "pending_leads": pending_leads,
+            "calendar_events": calendar_events,
+            "calendar_events_count": len(calendar_events),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load client workspace data.",
+        ) from exc
 
 
 @router.patch("/{client_id}")

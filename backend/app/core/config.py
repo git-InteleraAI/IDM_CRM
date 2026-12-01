@@ -1,9 +1,9 @@
 import json
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -23,7 +23,7 @@ class Settings(BaseSettings):
         BASE_DIR / "secrets" / "google-service-account.json"
     )
 
-    CORS_ORIGINS: list[str] = [
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:3000",
@@ -42,12 +42,24 @@ class Settings(BaseSettings):
                 try:
                     parsed = json.loads(value)
                     if isinstance(parsed, list):
-                        return [str(item).strip() for item in parsed if str(item).strip()]
+                        return [
+                            str(item).strip().rstrip("/")
+                            for item in parsed
+                            if str(item).strip().rstrip("/")
+                        ]
                 except Exception:
                     pass
-            return [item.strip() for item in value.split(",") if item.strip()]
+            return [
+                item.strip().rstrip("/")
+                for item in value.split(",")
+                if item.strip().rstrip("/")
+            ]
         elif isinstance(value, (list, tuple, set)):
-            return [str(item).strip() for item in value if str(item).strip()]
+            return [
+                str(item).strip().rstrip("/")
+                for item in value
+                if str(item).strip().rstrip("/")
+            ]
         return value
 
     model_config = SettingsConfigDict(

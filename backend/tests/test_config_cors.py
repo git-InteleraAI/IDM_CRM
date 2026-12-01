@@ -75,3 +75,33 @@ def test_health_endpoint_response():
     data = response.json()
     assert data.get("status") == "healthy"
     assert "application" in data
+
+
+def test_cors_origins_env_var_single_production_origin(monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", "https://crm.inteleraai.com")
+    s = Settings()
+    assert s.CORS_ORIGINS == ["https://crm.inteleraai.com"]
+
+
+def test_cors_origins_env_var_comma_separated_and_trailing_slash(monkeypatch):
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://crm.inteleraai.com/, http://localhost:5173/",
+    )
+    s = Settings()
+    assert s.CORS_ORIGINS == [
+        "https://crm.inteleraai.com",
+        "http://localhost:5173",
+    ]
+
+
+def test_cors_origins_env_var_json_array(monkeypatch):
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        '["https://crm.inteleraai.com", "https://idm-crm.vercel.app"]',
+    )
+    s = Settings()
+    assert s.CORS_ORIGINS == [
+        "https://crm.inteleraai.com",
+        "https://idm-crm.vercel.app",
+    ]
