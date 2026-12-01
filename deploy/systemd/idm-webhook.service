@@ -1,0 +1,30 @@
+[Unit]
+Description=IntelEra DM Portal Deployment Webhook Handler
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=idm-deploy
+Group=idm-deploy
+EnvironmentFile=/opt/idm_crm/.env
+Environment=WEBHOOK_HOST=0.0.0.0
+Environment=WEBHOOK_PORT=9000
+Environment=WEBHOOK_USE_SUDO=true
+Environment=DEPLOY_SCRIPT_PATH=/opt/idm_crm/scripts/deploy.sh
+Environment=DEPLOY_STATE_FILE=/opt/idm_crm/.deploy_state
+Environment=REPLAY_DB_PATH=/var/lib/idm-webhook/replay.db
+WorkingDirectory=/opt/idm_crm
+ExecStart=/usr/bin/python3 /opt/idm_crm/deploy/webhook/server.py
+Restart=always
+RestartSec=5
+
+# Systemd process hardening
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/idm-webhook /var/lock /opt/idm_crm/.env -/opt/idm_crm/.deploy_state
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

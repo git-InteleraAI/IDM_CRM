@@ -19,5 +19,6 @@ describe("API URL resolution and routing helpers", () => {
     const url = buildApiUrl("api/admin/clients");
     assert.ok(url.endsWith("/api/admin/clients"));
     assert.ok(!url.includes("//api"));
+    assert.ok(!url.includes("/api/api"));
   });
 });

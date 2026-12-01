@@ -1,4 +1,4 @@
-import { API_BASE_URL } from "../../../lib/api.ts";
+import { buildApiUrl } from "../../../lib/api.ts";
 import { supabase } from "../../../lib/supabase.ts";
 import type { ClientCalendarEventItem } from "../../client-portal/types/clientPortal.types.ts";
 
@@ -142,7 +142,7 @@ export const calendarService = {
 
     const query = params.toString() ? `?${params.toString()}` : "";
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events${query}`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events${query}`),
       {
         headers: {
           Accept: "application/json",
@@ -166,7 +166,7 @@ export const calendarService = {
     const token = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events`),
       {
         method: "POST",
         headers: {
@@ -194,7 +194,7 @@ export const calendarService = {
     const token = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/${encodeURIComponent(eventId)}`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/${encodeURIComponent(eventId)}`),
       {
         method: "PATCH",
         headers: {
@@ -221,7 +221,7 @@ export const calendarService = {
     const token = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/${encodeURIComponent(eventId)}`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/${encodeURIComponent(eventId)}`),
       {
         method: "DELETE",
         headers: {
@@ -246,7 +246,7 @@ export const calendarService = {
     formData.append("file", file);
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/preview-import`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/preview-import`),
       {
         method: "POST",
         headers: {
@@ -271,7 +271,7 @@ export const calendarService = {
     const token = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/import-confirmed`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/import-confirmed`),
       {
         method: "POST",
         headers: {
@@ -300,7 +300,7 @@ export const calendarService = {
     formData.append("file", file);
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/import`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/calendar-events/import`),
       {
         method: "POST",
         headers: {

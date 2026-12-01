@@ -1,4 +1,4 @@
-import { API_BASE_URL } from "../../../lib/api.ts";
+import { buildApiUrl } from "../../../lib/api.ts";
 import { supabase } from "../../../lib/supabase.ts";
 import type { Campaign } from "../../campaigns/types/campaign.types.ts";
 
@@ -37,7 +37,7 @@ async function authorizedFetch<T>(
     throw new Error("Your login session has expired. Please log in again.");
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(buildApiUrl(path), {
     ...options,
     headers: {
       "Content-Type": "application/json",

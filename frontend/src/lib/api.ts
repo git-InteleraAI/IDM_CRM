@@ -29,5 +29,15 @@ export const API_BASE_URL: string = getApiBaseUrl();
 
 export function buildApiUrl(path: string): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+
+  // When production uses same-origin VITE_API_BASE_URL=/api and callers pass "/api/...",
+  // avoid duplicating "/api" into "/api/api/...".
+  if (
+    API_BASE_URL.toLowerCase() === "/api" &&
+    (normalizedPath === "/api" || normalizedPath.startsWith("/api/"))
+  ) {
+    return normalizedPath;
+  }
+
   return `${API_BASE_URL}${normalizedPath}`;
 }

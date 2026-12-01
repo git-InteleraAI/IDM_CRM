@@ -1,4 +1,4 @@
-import { API_BASE_URL } from "../../../lib/api.ts";
+import { buildApiUrl } from "../../../lib/api.ts";
 import { supabase } from "../../../lib/supabase.ts";
 import type {
   ContentItem,
@@ -77,7 +77,7 @@ export const contentService = {
 
     const query = params.toString() ? `?${params.toString()}` : "";
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/content-items${query}`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/content-items${query}`),
       {
         headers: {
           Accept: "application/json",
@@ -106,7 +106,7 @@ export const contentService = {
     };
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/content-items`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/content-items`),
       {
         method: "POST",
         headers: {
@@ -134,7 +134,7 @@ export const contentService = {
     const token = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/content-items/${encodeURIComponent(itemId)}`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/content-items/${encodeURIComponent(itemId)}`),
       {
         method: "PATCH",
         headers: {
@@ -161,7 +161,7 @@ export const contentService = {
     const token = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/content-items/${encodeURIComponent(itemId)}`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/content-items/${encodeURIComponent(itemId)}`),
       {
         method: "DELETE",
         headers: {

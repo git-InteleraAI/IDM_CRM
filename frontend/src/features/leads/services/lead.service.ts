@@ -1,4 +1,4 @@
-import { API_BASE_URL } from "../../../lib/api";
+import { buildApiUrl } from "../../../lib/api";
 import { supabase } from "../../../lib/supabase";
 
 export interface Lead {
@@ -60,7 +60,7 @@ async function authorizedFetch<T>(path: string): Promise<T> {
     );
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(buildApiUrl(path), {
     headers: {
       Accept: "application/json",
       Authorization: `Bearer ${accessToken}`,

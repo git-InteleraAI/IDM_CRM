@@ -1,4 +1,4 @@
-import { API_BASE_URL } from "../../../lib/api.ts";
+import { buildApiUrl } from "../../../lib/api.ts";
 import { supabase } from "../../../lib/supabase.ts";
 
 export const CLIENT_LOGO_BUCKET = "client-logos";
@@ -322,7 +322,7 @@ export const clientService = {
       const accessToken = await getAccessToken();
 
       // 3. Create the client and linked login account through FastAPI.
-      const response = await fetch(`${API_BASE_URL}/api/admin/clients`, {
+      const response = await fetch(buildApiUrl("/api/admin/clients"), {
         method: "POST",
         headers: {
           Accept: "application/json",
@@ -398,7 +398,7 @@ export const clientService = {
     const accessToken = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}`),
       {
         method: "PATCH",
         headers: {
@@ -427,7 +427,7 @@ export const clientService = {
     const accessToken = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/${encodeURIComponent(clientId)}/overview`,
+      buildApiUrl(`/api/admin/clients/${encodeURIComponent(clientId)}/overview`),
       {
         headers: {
           Accept: "application/json",
@@ -451,7 +451,7 @@ export const clientService = {
     const accessToken = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}/api/admin/clients/dashboard/stats`,
+      buildApiUrl("/api/admin/clients/dashboard/stats"),
       {
         headers: {
           Accept: "application/json",

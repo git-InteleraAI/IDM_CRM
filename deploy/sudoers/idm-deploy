@@ -1,0 +1,4 @@
+# Restricted sudoers rule for idm-deploy webhook service user.
+# Allows ONLY running the fixed deployment script with a single 40-char hex SHA (enforced inside script).
+Defaults:idm-deploy !requiretty
+idm-deploy ALL=(root) NOPASSWD: /opt/idm_crm/scripts/deploy.sh [0-9a-f]*

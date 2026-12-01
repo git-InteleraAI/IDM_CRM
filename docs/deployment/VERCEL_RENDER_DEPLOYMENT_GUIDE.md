@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **OBSOLETE DEPLOYMENT GUIDE:** Vercel and Render deployment has been retired. Use [`AWS_EC2_DEPLOYMENT_GUIDE.md`](AWS_EC2_DEPLOYMENT_GUIDE.md) for all production deployments on AWS EC2 with Docker Compose, Nginx, Certbot, and GitHub Actions.
+
 # IntelEra DM Portal — Vercel & Render Production Deployment Guide
 
 **Status:** Approved Deployment Architecture & Execution Runbook  

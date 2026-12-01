@@ -1,0 +1,10 @@
+[Unit]
+Description=Run IntelEra DM Portal Certbot renewal check twice daily
+
+[Timer]
+OnCalendar=*-*-* 02,14:00:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
