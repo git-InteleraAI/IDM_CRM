@@ -14,8 +14,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY app ./app
 
 # Create non-root user for runtime execution
-RUN addgroup --system appgroup && \
-    adduser --system --ingroup appgroup appuser && \
+RUN addgroup --system --gid 20001 appgroup && \
+    adduser --system --uid 20001 --ingroup appgroup appuser && \
     chown -R appuser:appgroup /app
 
 USER appuser
