@@ -118,6 +118,8 @@ rollback() {
     echo "WARNING: Rolling back to previous SHA: $PREV_SHA" >&2
     set_env_image_tag "$PREV_SHA"
     docker compose -f "$COMPOSE_FILE" up -d --no-deps --remove-orphans frontend backend || true
+    echo "Refreshing Nginx after rollback..."
+    docker compose -f "$COMPOSE_FILE" up -d --no-deps --force-recreate nginx || true
     cat > "$STATE_FILE" <<EOF
 CURRENT_SHA=$PREV_SHA
 PREVIOUS_SHA=$NEW_SHA
@@ -136,6 +138,10 @@ docker compose -f "$COMPOSE_FILE" pull frontend backend
 # 4. Update application containers (NEVER run down -v or delete volumes)
 echo "Updating frontend and backend containers..."
 docker compose -f "$COMPOSE_FILE" up -d --no-deps --remove-orphans frontend backend
+
+# Refresh Nginx so it resolves the replacement containers' current IP addresses.
+echo "Refreshing Nginx upstream connections..."
+docker compose -f "$COMPOSE_FILE" up -d --no-deps --force-recreate nginx
 
 # 5. Wait for all health checks (Docker health + Nginx routing checks)
 echo "Waiting for full stack health verification..."
