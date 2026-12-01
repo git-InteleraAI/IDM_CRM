@@ -61,9 +61,13 @@ def parse_created_time(value: str | None) -> str | None:
     if not value:
         return None
 
+    cleaned = str(value).strip()
+    if not cleaned:
+        return None
+
     try:
         parsed = datetime.fromisoformat(
-            value.replace("Z", "+00:00")
+            cleaned.replace("Z", "+00:00")
         )
 
         if parsed.tzinfo is None:
@@ -87,16 +91,14 @@ def map_sheet_row(
     for index, header in enumerate(headers):
         val = values[index] if index < len(values) else ""
         raw_header = str(header).strip()
-        raw_data[raw_header] = val
+        if raw_header:
+            raw_data[raw_header] = val
 
         norm_key = normalize_header(header)
         # Deterministically preserve the first occurrence with non-empty content
         if norm_key:
             if norm_key not in normalized_source or (not normalized_source[norm_key] and val):
                 normalized_source[norm_key] = val
-
-    if is_dummy_test_lead(raw_data) or is_dummy_test_lead(normalized_source):
-        return None
 
     # Resolve required canonical fields using aliases
     def get_canonical(field: str) -> str | None:
@@ -112,11 +114,26 @@ def map_sheet_row(
     if not source_lead_id:
         return None
 
+    full_name = get_canonical("full_name")
+
+    # Skip duplicate header rows if any appear in the sheet body
+    if (
+        full_name
+        and normalize_header(source_lead_id) in REQUIRED_CANONICAL_FIELDS["id"]
+        and normalize_header(full_name) in REQUIRED_CANONICAL_FIELDS["full_name"]
+    ):
+        return None
+
     phone = get_canonical("phone_number")
     if phone and phone.lower().startswith("p:"):
         phone = phone[2:].strip() or None
 
     email = get_canonical("email")
+    created_time_raw = get_canonical("created_time")
+
+    # Skip single-cell banner/title rows that only populate column A without lead details
+    if not any((full_name, phone, email, created_time_raw)):
+        return None
 
     # Generic area / location fallback resolution
     area_value = None
@@ -144,11 +161,11 @@ def map_sheet_row(
     return {
         "campaign_id": campaign_id,
         "source_lead_id": source_lead_id,
-        "full_name": get_canonical("full_name"),
+        "full_name": full_name,
         "phone_number": phone,
         "email": email,
         "area": area_value,
-        "created_time": parse_created_time(get_canonical("created_time")),
+        "created_time": parse_created_time(created_time_raw),
         "platform": clean_value(
             normalized_source.get("platform")
         ),
@@ -401,20 +418,18 @@ class LeadSyncService:
                     f"Detected headers: [{detected_preview}]."
                 )
 
-            # 7. Map and validate lead rows.
+            # 7. Map and validate lead rows (both above and below the detected header row).
             mapped_leads = []
+            total_data_rows = 0
 
-            for values in sheet_rows[header_row_idx + 1:]:
-                source = {
-                    headers[index]: (
-                        values[index] if index < len(values) else ""
-                    )
-                    for index in range(len(headers))
-                }
-
-                if is_dummy_test_lead(source):
-                    skipped_test_count += 1
+            for row_idx, values in enumerate(sheet_rows):
+                if row_idx == header_row_idx:
                     continue
+
+                if not any(clean_value(v) is not None for v in values):
+                    continue
+
+                total_data_rows += 1
 
                 mapped = map_sheet_row(
                     headers,
@@ -488,7 +503,7 @@ class LeadSyncService:
                 "campaign_id": campaign_id,
                 "campaign_name": campaign["name"],
                 "worksheet": worksheet_name,
-                "total_sheet_data_rows": max(0, len(sheet_rows) - header_row_idx - 1),
+                "total_sheet_data_rows": total_data_rows,
                 "created_count": created_count,
                 "updated_count": updated_count,
                 "skipped_test_leads": skipped_test_count,

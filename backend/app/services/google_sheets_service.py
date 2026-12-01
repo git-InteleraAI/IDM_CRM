@@ -66,6 +66,29 @@ REQUIRED_CANONICAL_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+OPTIONAL_KNOWN_FIELDS: frozenset[str] = frozenset({
+    "ad_id",
+    "ad_name",
+    "adset_id",
+    "adset_name",
+    "campaign_id",
+    "campaign_name",
+    "meta_campaign_id",
+    "meta_campaign_name",
+    "form_id",
+    "form_name",
+    "is_organic",
+    "platform",
+    "lead_status",
+    "source_status",
+    "priority",
+    "area",
+    "city",
+    "location",
+    "region",
+})
+
+
 def normalize_header(header: Any) -> str:
     """Normalize a spreadsheet column header into a canonical snake_case string."""
     if header is None:
@@ -83,13 +106,71 @@ def find_missing_required_headers(headers: list[Any]) -> list[str]:
     )
 
 
+def _score_header_candidate(
+    candidate_headers: list[str],
+    row_index: int,
+) -> tuple[int, int, float, int, int] | None:
+    """
+    Score a candidate row as a potential table header row.
+    Returns None if the row is empty or clearly not a header row.
+    Higher tuple values indicate stronger header candidates.
+    """
+    norm_cells = [
+        (col_idx, normalize_header(cell))
+        for col_idx, cell in enumerate(candidate_headers)
+        if cell
+    ]
+    if not norm_cells:
+        return None
+
+    norm_values = {norm for _, norm in norm_cells if norm}
+    required_matched = sum(
+        1
+        for aliases in REQUIRED_CANONICAL_FIELDS.values()
+        if any(alias in norm_values for alias in aliases)
+    )
+    optional_matched = sum(1 for norm in norm_values if norm in OPTIONAL_KNOWN_FIELDS)
+    total_recognized = required_matched + optional_matched
+
+    if total_recognized == 0:
+        return None
+
+    # Reject false header candidates where header-like labels appear in far-right
+    # columns after multiple non-header data cells (e.g. shifted/diagonal labels).
+    recognized_cols = [
+        col_idx
+        for col_idx, norm in norm_cells
+        if norm in OPTIONAL_KNOWN_FIELDS
+        or any(norm in aliases for aliases in REQUIRED_CANONICAL_FIELDS.values())
+    ]
+    first_recognized_col = min(recognized_cols) if recognized_cols else len(candidate_headers)
+    first_non_empty_col = norm_cells[0][0]
+    density = total_recognized / len(norm_cells)
+
+    if first_recognized_col - first_non_empty_col > 3:
+        return None
+
+    if required_matched < len(REQUIRED_CANONICAL_FIELDS) and density < 0.25 and first_recognized_col > 3:
+        return None
+
+    return (
+        required_matched,
+        round(density, 4),
+        optional_matched,
+        -first_recognized_col,
+        -row_index,
+    )
+
+
 def detect_header_row(
     rows: list[list[Any]],
-    max_scan_rows: int = 10,
+    max_scan_rows: int = 50,
 ) -> tuple[int, list[str], list[str]]:
     """
     Scan the top rows of a worksheet to locate the actual header row.
-    Handles spreadsheets that begin with title banners, notes, or blank rows.
+    Handles spreadsheets that begin with title banners, notes, blank rows,
+    or data rows appearing above the header row, while rejecting false
+    header-like labels scattered in far-right columns.
 
     Returns:
         (header_row_index, cleaned_headers, missing_required_fields)
@@ -101,28 +182,23 @@ def detect_header_row(
     best_idx = 0
     best_headers = [str(h).strip() for h in rows[0]]
     best_missing = find_missing_required_headers(best_headers)
-    best_match_count = len(REQUIRED_CANONICAL_FIELDS) - len(best_missing)
+    best_score = _score_header_candidate(best_headers, 0) or (-1, 0.0, 0, 0, 0)
 
-    if best_match_count == len(REQUIRED_CANONICAL_FIELDS):
+    # Fast path: row 0 already contains all required canonical fields with high density.
+    if len(best_missing) == 0 and best_score[0] == len(REQUIRED_CANONICAL_FIELDS) and best_score[1] >= 0.5:
         return best_idx, best_headers, best_missing
 
     for idx in range(1, scan_limit):
         candidate_headers = [str(h).strip() for h in rows[idx]]
-        non_empty_count = sum(1 for h in candidate_headers if h)
-        if non_empty_count == 0:
+        score = _score_header_candidate(candidate_headers, idx)
+        if score is None:
             continue
 
-        missing = find_missing_required_headers(candidate_headers)
-        match_count = len(REQUIRED_CANONICAL_FIELDS) - len(missing)
-
-        if match_count > best_match_count:
+        if score > best_score:
             best_idx = idx
             best_headers = candidate_headers
-            best_missing = missing
-            best_match_count = match_count
-
-            if match_count == len(REQUIRED_CANONICAL_FIELDS):
-                break
+            best_missing = find_missing_required_headers(candidate_headers)
+            best_score = score
 
     return best_idx, best_headers, best_missing
 
@@ -301,6 +377,12 @@ class GoogleSheetsService:
 
         header_row_idx, headers, missing_headers = detect_header_row(rows)
 
+        sample_data_rows = [
+            row
+            for idx, row in enumerate(rows)
+            if idx != header_row_idx and any(str(cell).strip() for cell in row)
+        ]
+
         return {
             "success": True,
             "spreadsheet_title": metadata["properties"]["title"],
@@ -309,10 +391,10 @@ class GoogleSheetsService:
             "worksheets": worksheets,
             "selected_worksheet": selected_worksheet["title"],
             "selected_gid": selected_worksheet["gid"],
-            "total_rows_including_header": max(0, len(rows) - header_row_idx),
+            "total_rows_including_header": len(sample_data_rows) + (1 if rows else 0),
             "header_row_number": header_row_idx + 1 if rows else None,
             "headers": headers,
-            "sample_rows": rows[header_row_idx + 1 : header_row_idx + 4],
+            "sample_rows": sample_data_rows[:3],
             "valid_headers": len(missing_headers) == 0,
             "missing_headers": missing_headers,
         }

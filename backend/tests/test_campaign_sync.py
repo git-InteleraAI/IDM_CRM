@@ -412,7 +412,8 @@ def test_sync_campaign_detects_header_row_below_banner():
     result = service.sync_campaign(campaign_id, trigger_type="manual")
     assert result["success"] is True
     assert result["created_count"] == 1
-    assert result["total_sheet_data_rows"] == 1
+    assert result["skipped_invalid_rows"] == 1
+    assert result["total_sheet_data_rows"] == 2
 
 
 def test_sync_campaign_incorrect_worksheet_gid_raises_diagnostic():
@@ -676,5 +677,253 @@ def test_scheduler_startup_and_shutdown_lifecycle():
     assert scheduler_service.scheduler.running is False
     assert scheduler_service._campaign_lock_contention == set()
     assert scheduler_service._campaign_failure_state == {}
+
+
+# ============================================================================
+# 7. ONE HOME DESIGNS SPREADSHEET FORMAT & ISO OFFSET TIMESTAMP TESTS
+# ============================================================================
+
+def test_parse_created_time_preserves_timezone_offsets_and_never_defaults_to_today():
+    from app.services.lead_sync_service import parse_created_time
+
+    assert parse_created_time("2026-11-30T23:00:05-05:00") == "2026-11-30T23:00:05-05:00"
+    assert parse_created_time("  2026-11-30T23:00:05-05:00  ") == "2026-11-30T23:00:05-05:00"
+    assert parse_created_time("2026-11-30T10:00:00Z") == "2026-11-30T10:00:00+00:00"
+    assert parse_created_time("2026-11-30T10:00:00") == "2026-11-30T10:00:00+00:00"
+    assert parse_created_time("not-a-date") is None
+    assert parse_created_time("") is None
+    assert parse_created_time(None) is None
+
+
+def test_one_home_row_18_header_records_above_and_below_and_meta_test_lead():
+    """
+    Reproduces the One Home Designs workbook structure:
+    - Rows 1-17: 17 lead records before the header (including far-right header-like labels in some rows)
+    - Row 18 (index 17): actual 20-column header row
+    - Row 19 (index 18): Meta test lead with dummy values (must be preserved, not discarded)
+    - Row 20 (index 19): regular lead record after the header
+    - Empty rows skipped, repeated sync prevents duplicates.
+    """
+    headers_row_18 = [
+        "id",
+        "created_time",
+        "ad_id",
+        "ad_name",
+        "adset_id",
+        "adset_name",
+        "campaign_id",
+        "campaign_name",
+        "form_id",
+        "form_name",
+        "is_organic",
+        "platform",
+        "when_will_your_home_be_ready_for_interiors?",
+        "what_type_of_property_do_you_own?",
+        "what_is_your_planned_interior_budget?",
+        "full_name",
+        "phone_number",
+        "email",
+        "lead_status",
+        "Priority",
+    ]
+
+    rows = []
+    # Rows 1-17 (indices 0-16): 17 lead records above the header
+    for i in range(1, 18):
+        row = [
+            f"l:1000000000000{i:02d}",
+            f"2026-11-29T10:{i:02d}:00-05:00",
+            f"ad_{i}",
+            f"Ad Name {i}",
+            f"adset_{i}",
+            f"Adset Name {i}",
+            "camp_oh_1",
+            "One Home Interiors",
+            "form_oh_1",
+            "One Home Lead Form",
+            "false",
+            "fb" if i % 2 == 0 else "ig",
+            "Within 3 months",
+            "3 BHK Apartment",
+            "10L - 15L",
+            f"Customer {i}",
+            f"p:+9198765432{i:02d}",
+            f"customer{i}@example.com",
+            # Inject header-like labels in far-right columns on row 3 & 7 to test false-header rejection
+            "lead_status" if i in (3, 7) else "new",
+            "Priority" if i in (3, 7) else "High",
+        ]
+        rows.append(row)
+
+    # Row 18 (index 17): actual header row
+    rows.append(headers_row_18)
+
+    # Row 19 (index 18): Meta test lead (must NOT be discarded)
+    rows.append([
+        "l:999999999999999",
+        "2026-11-30T23:00:05-05:00",
+        "ad_test",
+        "Test Ad",
+        "adset_test",
+        "Test Adset",
+        "camp_oh_1",
+        "One Home Interiors",
+        "form_oh_1",
+        "One Home Lead Form",
+        "false",
+        "fb",
+        "Immediate",
+        "Villa",
+        "25L+",
+        "<test lead: dummy data for full_name>",
+        "p:+15550000000",
+        "test@meta.com",
+        "new",
+        "Medium",
+    ])
+
+    # Empty row (must be skipped)
+    rows.append([])
+
+    # Row 20 (index 20): lead record below the header
+    rows.append([
+        "l:200000000000020",
+        "2026-11-30T23:00:05-05:00",
+        "ad_20",
+        "Ad Name 20",
+        "adset_20",
+        "Adset Name 20",
+        "camp_oh_1",
+        "One Home Interiors",
+        "form_oh_1",
+        "One Home Lead Form",
+        "true",
+        "ig",
+        "Within 6 months",
+        "2 BHK",
+        "5L - 10L",
+        "Sneha Iyer",
+        "p:+919988776655",
+        "sneha@example.com",
+        "qualified",
+        "High",
+    ])
+
+    # 1. Header detection must find index 17 (Excel row 18), rejecting far-right labels in rows 3 & 7
+    header_idx, detected_headers, missing = detect_header_row(rows)
+    assert header_idx == 17
+    assert missing == []
+    assert detected_headers == headers_row_18
+
+    # 2. Full sync must import all 19 records (17 above + Meta test lead + 1 below)
+    campaign_id = str(uuid.uuid4())
+    campaign_row = {
+        "id": campaign_id,
+        "name": "One Home Designs",
+        "status": "active",
+        "client_id": str(uuid.uuid4()),
+        "sheet_url": "https://docs.google.com/spreadsheets/d/sheet-oh/edit#gid=555",
+        "spreadsheet_id": "sheet-oh",
+        "worksheet_gid": "555",
+        "clients": {"status": "active"},
+    }
+    metadata = {
+        "sheets": [
+            {"properties": {"sheetId": 555, "title": "CRM form leads"}},
+            {"properties": {"sheetId": 999, "title": "Sheet2"}},
+        ]
+    }
+
+    service, mock_db = _build_sync_service_with_mock_sheets(campaign_row, metadata, rows)
+
+    upserted_batches = []
+    original_table = mock_db.table.side_effect
+
+    def capture_table(table_name: str):
+        tbl = original_table(table_name)
+        if table_name == "leads":
+            def capture_upsert(batch, on_conflict=None):
+                upserted_batches.append((batch, on_conflict))
+                return MagicMock()
+            tbl.upsert.side_effect = capture_upsert
+        return tbl
+
+    mock_db.table.side_effect = capture_table
+
+    result = service.sync_campaign(campaign_id, trigger_type="manual")
+
+    assert result["success"] is True
+    assert result["worksheet"] == "CRM form leads"
+    assert result["created_count"] == 19
+    assert result["updated_count"] == 0
+    assert result["skipped_test_leads"] == 0
+    assert result["skipped_invalid_rows"] == 0
+
+    all_upserted = [lead for batch, _ in upserted_batches for lead in batch]
+    assert len(all_upserted) == 19
+    assert all(on_conflict == "campaign_id,source_lead_id" for _, on_conflict in upserted_batches)
+
+    # Verify Meta test lead on row 19 was preserved
+    meta_test = next(l for l in all_upserted if l["source_lead_id"] == "l:999999999999999")
+    assert meta_test["email"] == "test@meta.com"
+    assert meta_test["created_time"] == "2026-11-30T23:00:05-05:00"
+
+    # Verify row 20 optional fields & raw_data client-specific answers
+    sneha = next(l for l in all_upserted if l["source_lead_id"] == "l:200000000000020")
+    assert sneha["full_name"] == "Sneha Iyer"
+    assert sneha["phone_number"] == "+919988776655"
+    assert sneha["email"] == "sneha@example.com"
+    assert sneha["created_time"] == "2026-11-30T23:00:05-05:00"
+    assert sneha["meta_campaign_id"] == "camp_oh_1"
+    assert sneha["meta_campaign_name"] == "One Home Interiors"
+    assert sneha["source_status"] == "qualified"
+    assert sneha["priority"] == "High"
+    assert sneha["raw_data"]["is_organic"] == "true"
+    assert sneha["raw_data"]["when_will_your_home_be_ready_for_interiors?"] == "Within 6 months"
+    assert sneha["raw_data"]["what_type_of_property_do_you_own?"] == "2 BHK"
+    assert sneha["raw_data"]["what_is_your_planned_interior_budget?"] == "5L - 10L"
+
+    # Verify repeated sync with all 19 IDs already existing: 0 created, 19 updated, no duplicates
+    all_ids = [l["source_lead_id"] for l in all_upserted]
+    service2, _ = _build_sync_service_with_mock_sheets(
+        campaign_row, metadata, rows, existing_ids=all_ids
+    )
+    result2 = service2.sync_campaign(campaign_id, trigger_type="scheduled")
+    assert result2["created_count"] == 0
+    assert result2["updated_count"] == 19
+
+
+def test_detect_header_row_rejects_shifted_far_right_complete_header_copy():
+    """
+    Regression test for real One Home workbook structure where rows 2-17 contain
+    lead data in cols A-S AND a shifted copy of all 20 header names in far-right
+    columns (e.g. cols 34-53), while row 18 has the real header starting at col 0.
+    """
+    real_headers = [
+        "id", "created_time", "ad_id", "ad_name", "adset_id", "adset_name",
+        "campaign_id", "campaign_name", "form_id", "form_name", "is_organic",
+        "platform", "when_will_your_home_be_ready_for_interiors?",
+        "what_type_of_property_do_you_own?", "what_is_your_planned_interior_budget?",
+        "full_name", "phone_number", "email", "lead_status", "Priority",
+    ]
+    row_with_shifted_headers = (
+        ["l:1747739137328822", "2026-11-29T22:10:07-05:00", "ad_1", "Ad"]
+        + ["data"] * 30
+        + real_headers
+    )
+    rows = [
+        ["l:1443926111056050", "2026-11-30T23:00:05-05:00"],
+        row_with_shifted_headers,
+    ] + [["l:100", "2026-11-28T10:00:00-05:00"] for _ in range(15)] + [
+        real_headers,
+        ["l:1618954659332421", "2026-11-17T12:50:25-05:00", "", "", "", "", "", "", "", "", "", "", "", "", "", "<test lead>", "p:+1555", "test@meta.com"],
+    ]
+
+    idx, headers, missing = detect_header_row(rows)
+    assert idx == 17
+    assert missing == []
+    assert headers == real_headers
+
+
 
 
