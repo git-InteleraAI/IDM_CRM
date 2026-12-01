@@ -15,12 +15,54 @@ GOOGLE_SHEETS_SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets.readonly"
 ]
 
-REQUIRED_CANONICAL_FIELDS = {
-    "id": {"id", "lead_id"},
-    "full_name": {"full_name", "name"},
-    "phone_number": {"phone_number", "phone", "contact_number"},
-    "email": {"email", "email_address"},
-    "created_time": {"created_time", "created_at", "date_created"},
+REQUIRED_CANONICAL_FIELDS: dict[str, tuple[str, ...]] = {
+    "id": (
+        "id",
+        "lead_id",
+        "source_lead_id",
+        "meta_lead_id",
+        "fb_lead_id",
+        "external_id",
+    ),
+    "full_name": (
+        "full_name",
+        "name",
+        "lead_name",
+        "customer_name",
+        "client_name",
+        "contact_name",
+    ),
+    "phone_number": (
+        "phone_number",
+        "phone",
+        "phone_no",
+        "contact_number",
+        "contact_no",
+        "mobile_number",
+        "mobile_no",
+        "mobile",
+        "whatsapp_number",
+        "telephone",
+    ),
+    "email": (
+        "email",
+        "email_address",
+        "email_id",
+        "e_mail",
+        "lead_email",
+        "work_email",
+    ),
+    "created_time": (
+        "created_time",
+        "created_at",
+        "date_created",
+        "created_date",
+        "submitted_at",
+        "submission_time",
+        "lead_date",
+        "created_on",
+        "timestamp",
+    ),
 }
 
 
@@ -29,6 +71,60 @@ def normalize_header(header: Any) -> str:
     if header is None:
         return ""
     return re.sub(r"[^a-z0-9]+", "_", str(header).strip().lower()).strip("_")
+
+
+def find_missing_required_headers(headers: list[Any]) -> list[str]:
+    """Return sorted list of canonical required fields not satisfied by headers."""
+    normalized_set = {normalize_header(h) for h in headers if normalize_header(h)}
+    return sorted(
+        field
+        for field, aliases in REQUIRED_CANONICAL_FIELDS.items()
+        if not any(alias in normalized_set for alias in aliases)
+    )
+
+
+def detect_header_row(
+    rows: list[list[Any]],
+    max_scan_rows: int = 10,
+) -> tuple[int, list[str], list[str]]:
+    """
+    Scan the top rows of a worksheet to locate the actual header row.
+    Handles spreadsheets that begin with title banners, notes, or blank rows.
+
+    Returns:
+        (header_row_index, cleaned_headers, missing_required_fields)
+    """
+    if not rows:
+        return 0, [], sorted(REQUIRED_CANONICAL_FIELDS.keys())
+
+    scan_limit = min(len(rows), max_scan_rows)
+    best_idx = 0
+    best_headers = [str(h).strip() for h in rows[0]]
+    best_missing = find_missing_required_headers(best_headers)
+    best_match_count = len(REQUIRED_CANONICAL_FIELDS) - len(best_missing)
+
+    if best_match_count == len(REQUIRED_CANONICAL_FIELDS):
+        return best_idx, best_headers, best_missing
+
+    for idx in range(1, scan_limit):
+        candidate_headers = [str(h).strip() for h in rows[idx]]
+        non_empty_count = sum(1 for h in candidate_headers if h)
+        if non_empty_count == 0:
+            continue
+
+        missing = find_missing_required_headers(candidate_headers)
+        match_count = len(REQUIRED_CANONICAL_FIELDS) - len(missing)
+
+        if match_count > best_match_count:
+            best_idx = idx
+            best_headers = candidate_headers
+            best_missing = missing
+            best_match_count = match_count
+
+            if match_count == len(REQUIRED_CANONICAL_FIELDS):
+                break
+
+    return best_idx, best_headers, best_missing
 
 
 class GoogleSheetsError(Exception):
@@ -88,10 +184,12 @@ class GoogleSheetsService:
                 raise ValueError("Spreadsheet ID could not be extracted.")
 
             query = parse_qs(parsed_url.query)
+            fragment_params = parse_qs(parsed_url.fragment)
+            gid = query.get("gid", [None])[0] or fragment_params.get("gid", [None])[0]
 
             return {
                 "spreadsheet_id": match.group(1),
-                "worksheet_gid": query.get("gid", [None])[0],
+                "worksheet_gid": gid,
             }
 
         except ValueError:
@@ -201,14 +299,7 @@ class GoogleSheetsService:
             selected_worksheet["title"],
         )
 
-        headers = rows[0] if rows else []
-
-        normalized_headers = [normalize_header(h) for h in headers]
-        missing_headers = [
-            field
-            for field, aliases in REQUIRED_CANONICAL_FIELDS.items()
-            if not any(alias in normalized_headers for alias in aliases)
-        ]
+        header_row_idx, headers, missing_headers = detect_header_row(rows)
 
         return {
             "success": True,
@@ -218,9 +309,10 @@ class GoogleSheetsService:
             "worksheets": worksheets,
             "selected_worksheet": selected_worksheet["title"],
             "selected_gid": selected_worksheet["gid"],
-            "total_rows_including_header": len(rows),
+            "total_rows_including_header": max(0, len(rows) - header_row_idx),
+            "header_row_number": header_row_idx + 1 if rows else None,
             "headers": headers,
-            "sample_rows": rows[1:4],
+            "sample_rows": rows[header_row_idx + 1 : header_row_idx + 4],
             "valid_headers": len(missing_headers) == 0,
-            "missing_headers": sorted(missing_headers),
+            "missing_headers": missing_headers,
         }

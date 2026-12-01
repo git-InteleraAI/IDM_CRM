@@ -8,7 +8,9 @@ from app.api.dependencies.auth import get_current_admin
 from app.main import app
 from app.services.google_sheets_service import (
     GoogleSheetsError,
+    GoogleSheetsService,
     REQUIRED_CANONICAL_FIELDS,
+    detect_header_row,
     normalize_header,
 )
 from app.services.lead_sync_service import (
@@ -266,3 +268,413 @@ def test_verify_sheet_endpoint_access_denied(admin_client):
         )
         assert response.status_code == 403
         assert "Access denied" in response.json()["detail"]
+
+
+# ============================================================================
+# 5. ENHANCED HEADER DETECTION, ALIASES, WORKSHEET & SCHEDULER TESTS
+# ============================================================================
+
+def _build_sync_service_with_mock_sheets(
+    campaign_row: dict,
+    metadata: dict,
+    worksheet_rows: list,
+    existing_ids: list[str] | None = None,
+):
+    service = LeadSyncService.__new__(LeadSyncService)
+    mock_db = MagicMock()
+    service.db = mock_db
+    service.google = MagicMock()
+    service.google.extract_spreadsheet_details.side_effect = (
+        GoogleSheetsService.extract_spreadsheet_details
+    )
+    service.google.get_spreadsheet_metadata.return_value = metadata
+    service.google.get_worksheet_data.return_value = worksheet_rows
+
+    # Mock RPC lock acquire/release
+    mock_db.rpc.return_value.execute.return_value.data = True
+
+    def table_side_effect(table_name: str):
+        tbl = MagicMock()
+        if table_name == "campaigns":
+            tbl.select.return_value.eq.return_value.single.return_value.execute.return_value.data = campaign_row
+        elif table_name == "sync_logs":
+            tbl.insert.return_value.execute.return_value.data = [{"id": "log-1"}]
+        elif table_name == "leads":
+            existing_rows = [{"source_lead_id": sid} for sid in (existing_ids or [])]
+            tbl.select.return_value.eq.return_value.in_.return_value.execute.return_value.data = existing_rows
+        return tbl
+
+    mock_db.table.side_effect = table_side_effect
+    return service, mock_db
+
+
+def test_extract_spreadsheet_details_supports_fragment_and_query_gid():
+    frag = GoogleSheetsService.extract_spreadsheet_details(
+        "https://docs.google.com/spreadsheets/d/sheet123/edit#gid=987654"
+    )
+    assert frag["spreadsheet_id"] == "sheet123"
+    assert frag["worksheet_gid"] == "987654"
+
+    qry = GoogleSheetsService.extract_spreadsheet_details(
+        "https://docs.google.com/spreadsheets/d/sheet123/edit?gid=112233"
+    )
+    assert qry["worksheet_gid"] == "112233"
+
+
+def test_sync_campaign_valid_expected_headers_and_duplicate_prevention():
+    campaign_id = str(uuid.uuid4())
+    campaign_row = {
+        "id": campaign_id,
+        "name": "Black Friday Sales",
+        "status": "active",
+        "client_id": str(uuid.uuid4()),
+        "sheet_url": "https://docs.google.com/spreadsheets/d/sheet-bf/edit#gid=0",
+        "spreadsheet_id": "sheet-bf",
+        "worksheet_gid": "0",
+        "clients": {"status": "active"},
+    }
+    metadata = {"sheets": [{"properties": {"sheetId": 0, "title": "Leads"}}]}
+    rows = [
+        ["id", "full_name", "phone_number", "email", "created_time"],
+        ["L-1", "Aarav", "9999900001", "aarav@example.com", "2026-11-20T10:00:00Z"],
+        ["L-2", "Priya", "9999900002", "priya@example.com", "2026-11-21T10:00:00Z"],
+        ["L-2", "Priya Duplicate", "9999900002", "priya@example.com", "2026-11-21T10:00:00Z"],
+    ]
+
+    service, mock_db = _build_sync_service_with_mock_sheets(
+        campaign_row, metadata, rows, existing_ids=["L-1"]
+    )
+    result = service.sync_campaign(campaign_id, trigger_type="scheduled")
+
+    assert result["success"] is True
+    assert result["created_count"] == 1  # L-2
+    assert result["updated_count"] == 1  # L-1 already existed; duplicate L-2 collapsed
+    assert result["worksheet"] == "Leads"
+
+
+def test_sync_campaign_headers_with_whitespace_capitalization_and_aliases():
+    campaign_id = str(uuid.uuid4())
+    campaign_row = {
+        "id": campaign_id,
+        "name": "VASTU LEADS CAMPINGS",
+        "status": "active",
+        "client_id": str(uuid.uuid4()),
+        "sheet_url": "https://docs.google.com/spreadsheets/d/sheet-vastu/edit#gid=222",
+        "spreadsheet_id": "sheet-vastu",
+        "worksheet_gid": None,  # Should resolve from #gid=222 in sheet_url
+        "clients": {"status": "active"},
+    }
+    metadata = {
+        "sheets": [
+            {"properties": {"sheetId": 0, "title": "Summary"}},
+            {"properties": {"sheetId": 222, "title": "Vastu Leads"}},
+        ]
+    }
+    rows = [
+        ["  Lead ID  ", " CUSTOMER NAME ", "Mobile No", " Email ID ", "Submitted At"],
+        ["V-101", "Rohan", "+91 9876543210", "rohan@example.com", "2026-11-25T12:00:00Z"],
+    ]
+
+    service, _ = _build_sync_service_with_mock_sheets(campaign_row, metadata, rows)
+    result = service.sync_campaign(campaign_id, trigger_type="scheduled")
+
+    assert result["success"] is True
+    assert result["worksheet"] == "Vastu Leads"
+    assert result["created_count"] == 1
+
+
+def test_sync_campaign_detects_header_row_below_banner():
+    campaign_id = str(uuid.uuid4())
+    campaign_row = {
+        "id": campaign_id,
+        "name": "Banner Sheet Campaign",
+        "status": "active",
+        "client_id": str(uuid.uuid4()),
+        "sheet_url": "https://docs.google.com/spreadsheets/d/sheet-banner/edit",
+        "spreadsheet_id": "sheet-banner",
+        "worksheet_gid": None,
+        "clients": {"status": "active"},
+    }
+    metadata = {"sheets": [{"properties": {"sheetId": 0, "title": "Sheet1"}}]}
+    rows = [
+        ["VASTU LEADS CAMPAIGN - NOVEMBER 2026"],
+        [],
+        ["id", "full_name", "phone_number", "email", "created_time"],
+        ["B-1", "Meera", "9811111111", "meera@example.com", "2026-11-26T09:00:00Z"],
+    ]
+
+    idx, headers, missing = detect_header_row(rows)
+    assert idx == 2
+    assert missing == []
+    assert headers[0] == "id"
+
+    service, _ = _build_sync_service_with_mock_sheets(campaign_row, metadata, rows)
+    result = service.sync_campaign(campaign_id, trigger_type="manual")
+    assert result["success"] is True
+    assert result["created_count"] == 1
+    assert result["total_sheet_data_rows"] == 1
+
+
+def test_sync_campaign_incorrect_worksheet_gid_raises_diagnostic():
+    campaign_id = str(uuid.uuid4())
+    campaign_row = {
+        "id": campaign_id,
+        "name": "Wrong Tab Campaign",
+        "status": "active",
+        "client_id": str(uuid.uuid4()),
+        "sheet_url": "https://docs.google.com/spreadsheets/d/sheet-x/edit#gid=999999",
+        "spreadsheet_id": "sheet-x",
+        "worksheet_gid": "999999",
+        "clients": {"status": "active"},
+    }
+    metadata = {"sheets": [{"properties": {"sheetId": 0, "title": "Sheet1"}}]}
+    service, _ = _build_sync_service_with_mock_sheets(campaign_row, metadata, [])
+
+    with pytest.raises(ValueError, match="gid=999999") as exc_info:
+        service.sync_campaign(campaign_id, trigger_type="scheduled")
+    assert "Available worksheets" in str(exc_info.value)
+
+
+def test_sync_campaign_missing_required_headers_preserves_leads_and_gives_diagnostics():
+    campaign_id = str(uuid.uuid4())
+    campaign_row = {
+        "id": campaign_id,
+        "name": "Broken Headers Campaign",
+        "status": "active",
+        "client_id": str(uuid.uuid4()),
+        "sheet_url": "https://docs.google.com/spreadsheets/d/sheet-bad/edit",
+        "spreadsheet_id": "sheet-bad",
+        "worksheet_gid": None,
+        "clients": {"status": "active"},
+    }
+    metadata = {"sheets": [{"properties": {"sheetId": 0, "title": "Sheet1"}}]}
+    rows = [
+        ["Notes", "Budget"],
+        ["Call tomorrow", "50000"],
+    ]
+
+    service, mock_db = _build_sync_service_with_mock_sheets(campaign_row, metadata, rows)
+
+    with pytest.raises(ValueError) as exc_info:
+        service.sync_campaign(campaign_id, trigger_type="scheduled")
+
+    msg = str(exc_info.value)
+    assert "Missing required spreadsheet headers: created_time, email, full_name, id, phone_number" in msg
+    assert "Spreadsheet ID: 'sheet-bad'" in msg
+    assert "Worksheet: 'Sheet1'" in msg
+    assert "Detected headers: [Notes, Budget]" in msg
+    # Existing leads must never be deleted on validation failure
+    for call in mock_db.table.call_args_list:
+        assert call.args[0] != "leads"
+
+
+def test_scheduler_isolates_failures_and_applies_backoff():
+    from app.services import scheduler_service
+
+    scheduler_service.reset_scheduler_failure_state()
+    camp_fail = {
+        "id": "camp-fail",
+        "name": "Failing Campaign",
+        "status": "active",
+        "client_id": "c-1",
+        "last_synced_at": None,
+        "created_at": "2026-11-01T00:00:00+00:00",
+        "sync_interval_minutes": 5,
+    }
+    camp_ok = {
+        "id": "camp-ok",
+        "name": "Black Friday Sales",
+        "status": "active",
+        "client_id": "c-1",
+        "last_synced_at": None,
+        "created_at": "2026-11-01T00:00:00+00:00",
+        "sync_interval_minutes": 5,
+    }
+
+    mock_db = MagicMock()
+    mock_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [
+        camp_fail,
+        camp_ok,
+    ]
+
+    def sync_side_effect(cid, trigger_type="scheduled"):
+        if cid == "camp-fail":
+            raise ValueError("Missing required spreadsheet headers: id")
+        return {"created_count": 2, "updated_count": 0}
+
+    with (
+        patch("app.services.scheduler_service.get_supabase_admin_client", return_value=mock_db),
+        patch("app.services.scheduler_service.LeadSyncService") as mock_sync_cls,
+    ):
+        mock_sync_cls.return_value.sync_campaign.side_effect = sync_side_effect
+
+        # First run: both attempted; camp-ok succeeds despite camp-fail raising ValueError
+        scheduler_service.run_due_campaign_syncs()
+        called_ids_run1 = [c.args[0] for c in mock_sync_cls.return_value.sync_campaign.call_args_list]
+        assert called_ids_run1 == ["camp-fail", "camp-ok"]
+
+        # Second run immediately (simulating 60s poll): camp-fail is in backoff and skipped
+        mock_sync_cls.return_value.sync_campaign.reset_mock()
+        scheduler_service.run_due_campaign_syncs()
+        called_ids_run2 = [c.args[0] for c in mock_sync_cls.return_value.sync_campaign.call_args_list]
+        assert called_ids_run2 == ["camp-ok"]
+
+    scheduler_service.reset_scheduler_state()
+
+
+# ============================================================================
+# 6. LOCK COORDINATION & SCHEDULER LIFECYCLE TESTS
+# ============================================================================
+
+def test_lock_acquisition_token_ownership_and_release_on_header_failure():
+    """Verify acquire passes lease=900 and release uses exact lock_token even on ValueError."""
+    campaign_id = str(uuid.uuid4())
+    campaign_row = {
+        "id": campaign_id,
+        "name": "Header Fail With Lock",
+        "status": "active",
+        "client_id": str(uuid.uuid4()),
+        "sheet_url": "https://docs.google.com/spreadsheets/d/sheet-lock/edit",
+        "spreadsheet_id": "sheet-lock",
+        "worksheet_gid": None,
+        "clients": {"status": "active"},
+    }
+    metadata = {"sheets": [{"properties": {"sheetId": 0, "title": "Sheet1"}}]}
+    rows = [["OnlyWrongHeader"]]
+
+    service, mock_db = _build_sync_service_with_mock_sheets(campaign_row, metadata, rows)
+
+    with pytest.raises(ValueError, match="Missing required spreadsheet headers"):
+        service.sync_campaign(campaign_id, trigger_type="scheduled")
+
+    rpc_calls = mock_db.rpc.call_args_list
+    assert len(rpc_calls) == 2
+    assert rpc_calls[0].args[0] == "acquire_campaign_sync_lock"
+    assert rpc_calls[0].args[1]["p_campaign_id"] == campaign_id
+    assert rpc_calls[0].args[1]["p_lease_seconds"] == 900
+    acquired_token = rpc_calls[0].args[1]["p_lock_token"]
+
+    assert rpc_calls[1].args[0] == "release_campaign_sync_lock"
+    assert rpc_calls[1].args[1]["p_campaign_id"] == campaign_id
+    assert rpc_calls[1].args[1]["p_lock_token"] == acquired_token
+
+
+def test_active_lock_protection_does_not_release_other_process_lock():
+    """When another process/instance holds the DB lock, sync raises RuntimeError without releasing it."""
+    campaign_id = str(uuid.uuid4())
+    campaign_row = {
+        "id": campaign_id,
+        "name": "All Campaigns",
+        "status": "active",
+        "client_id": str(uuid.uuid4()),
+        "sheet_url": "https://docs.google.com/spreadsheets/d/sheet-all/edit",
+        "spreadsheet_id": "sheet-all",
+        "worksheet_gid": None,
+        "clients": {"status": "active"},
+    }
+    service, mock_db = _build_sync_service_with_mock_sheets(campaign_row, {}, [])
+    mock_db.rpc.return_value.execute.return_value.data = False  # Lock already held
+
+    with pytest.raises(RuntimeError, match="already running"):
+        service.sync_campaign(campaign_id, trigger_type="manual")
+
+    rpc_calls = mock_db.rpc.call_args_list
+    assert len(rpc_calls) == 1
+    assert rpc_calls[0].args[0] == "acquire_campaign_sync_lock"
+
+
+def test_scheduler_lock_contention_suppresses_repeated_warnings_and_preserves_backoff(caplog):
+    """
+    Simulates shared Localhost/Render lock contention:
+    - First skip logs a warning.
+    - Subsequent 60s polls suppress identical warning spam.
+    - Failure backoff is NOT updated for lock skips.
+    - Other campaigns continue syncing independently.
+    - Normal logging resumes after lock is released and sync succeeds.
+    """
+    from app.services import scheduler_service
+
+    scheduler_service.reset_scheduler_state()
+    camp_locked = {
+        "id": "camp-locked",
+        "name": "All Campaigns",
+        "status": "active",
+        "client_id": "c-1",
+        "last_synced_at": None,
+        "created_at": "2026-11-01T00:00:00+00:00",
+        "sync_interval_minutes": 5,
+    }
+    camp_free = {
+        "id": "camp-free",
+        "name": "Black Friday Sales",
+        "status": "active",
+        "client_id": "c-1",
+        "last_synced_at": None,
+        "created_at": "2026-11-01T00:00:00+00:00",
+        "sync_interval_minutes": 5,
+    }
+
+    mock_db = MagicMock()
+    mock_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [
+        camp_locked,
+        camp_free,
+    ]
+
+    lock_held = {"active": True}
+
+    def sync_side_effect(cid, trigger_type="scheduled"):
+        if cid == "camp-locked" and lock_held["active"]:
+            raise RuntimeError("A synchronization is already running for this campaign.")
+        return {"created_count": 1, "updated_count": 0}
+
+    with (
+        patch("app.services.scheduler_service.get_supabase_admin_client", return_value=mock_db),
+        patch("app.services.scheduler_service.LeadSyncService") as mock_sync_cls,
+        caplog.at_level("WARNING", logger="uvicorn.error"),
+    ):
+        mock_sync_cls.return_value.sync_campaign.side_effect = sync_side_effect
+
+        # Poll 1: initial lock contention -> 1 warning, camp-free still syncs
+        scheduler_service.run_due_campaign_syncs()
+        warnings_after_1 = [r for r in caplog.records if "Sync skipped for campaign All Campaigns" in r.message]
+        assert len(warnings_after_1) == 1
+        assert "camp-locked" not in scheduler_service._campaign_failure_state
+
+        # Poll 2: still locked -> NO additional warning spam, still attempted (not in failure backoff)
+        scheduler_service.run_due_campaign_syncs()
+        warnings_after_2 = [r for r in caplog.records if "Sync skipped for campaign All Campaigns" in r.message]
+        assert len(warnings_after_2) == 1
+        assert "camp-locked" not in scheduler_service._campaign_failure_state
+
+        # Lock released by other instance -> camp-locked succeeds and clears contention state
+        lock_held["active"] = False
+        scheduler_service.run_due_campaign_syncs()
+        assert "camp-locked" not in scheduler_service._campaign_lock_contention
+
+    scheduler_service.reset_scheduler_state()
+
+
+def test_scheduler_startup_and_shutdown_lifecycle():
+    """Verify single job registration, clean shutdown, and state cleanup without touching DB locks."""
+    from app.services import scheduler_service
+
+    scheduler_service.stop_scheduler()
+    scheduler_service._campaign_lock_contention.add("camp-1")
+    scheduler_service._campaign_failure_state["camp-2"] = {"consecutive_failures": 1}
+
+    scheduler_service.start_scheduler()
+    assert scheduler_service.scheduler.running is True
+    jobs = scheduler_service.scheduler.get_jobs()
+    assert [j.id for j in jobs] == ["campaign_auto_sync"]
+
+    # Calling start_scheduler again must not register duplicate jobs
+    scheduler_service.start_scheduler()
+    assert len(scheduler_service.scheduler.get_jobs()) == 1
+
+    # Shutdown clears in-memory contention/failure state cleanly
+    scheduler_service.stop_scheduler()
+    assert scheduler_service.scheduler.running is False
+    assert scheduler_service._campaign_lock_contention == set()
+    assert scheduler_service._campaign_failure_state == {}
+
+

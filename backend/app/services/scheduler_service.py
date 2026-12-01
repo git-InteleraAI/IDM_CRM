@@ -1,15 +1,92 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from app.core.supabase_admin import get_supabase_admin_client
+from app.services.google_sheets_service import GoogleSheetsError
 from app.services.lead_sync_service import LeadSyncService
 
 
 logger = logging.getLogger("uvicorn.error")
 
 SCHEDULER_POLL_SECONDS = 60
+BASE_FAILURE_BACKOFF_SECONDS = 300  # 5 minutes
+MAX_FAILURE_BACKOFF_SECONDS = 3600  # 1 hour
+
+# Tracks consecutive failures per campaign_id so failing campaigns back off
+# instead of spamming logs and sync_logs every 60 seconds.
+_campaign_failure_state: dict[str, dict[str, Any]] = {}
+
+# Tracks campaigns currently skipped due to an active DB lock so identical
+# lock-contention warnings are not repeated every 60 seconds.
+_campaign_lock_contention: set[str] = set()
+
+
+def reset_scheduler_state() -> None:
+    """Clear in-memory failure backoff and lock contention state."""
+    _campaign_failure_state.clear()
+    _campaign_lock_contention.clear()
+
+
+def reset_scheduler_failure_state() -> None:
+    """Clear in-memory failure backoff and contention state (for tests)."""
+    reset_scheduler_state()
+
+
+def _compute_backoff_seconds(consecutive_failures: int) -> int:
+    exponent = max(0, consecutive_failures - 1)
+    return min(BASE_FAILURE_BACKOFF_SECONDS * (2 ** exponent), MAX_FAILURE_BACKOFF_SECONDS)
+
+
+def _record_campaign_failure(
+    campaign_id: str,
+    campaign_name: str,
+    exc: Exception,
+    now: datetime,
+    unexpected: bool = False,
+) -> None:
+    _campaign_lock_contention.discard(campaign_id)
+    prev_state = _campaign_failure_state.get(campaign_id)
+    consecutive = (prev_state["consecutive_failures"] + 1) if prev_state else 1
+    backoff_seconds = _compute_backoff_seconds(consecutive)
+    next_retry_at = now + timedelta(seconds=backoff_seconds)
+    error_msg = str(exc)
+    is_new_error = not prev_state or prev_state.get("last_error") != error_msg
+
+    _campaign_failure_state[campaign_id] = {
+        "consecutive_failures": consecutive,
+        "next_retry_at": next_retry_at,
+        "last_error": error_msg,
+    }
+
+    if is_new_error:
+        if unexpected:
+            logger.exception(
+                "Automatic synchronization failed unexpectedly for campaign %s (attempt %s). "
+                "Next retry in %ss.",
+                campaign_name,
+                consecutive,
+                backoff_seconds,
+            )
+        else:
+            logger.error(
+                "Automatic synchronization failed for campaign %s (attempt %s). "
+                "Next retry in %ss. Reason: %s",
+                campaign_name,
+                consecutive,
+                backoff_seconds,
+                error_msg,
+            )
+    else:
+        logger.warning(
+            "Automatic synchronization still failing for campaign %s (attempt %s). "
+            "Next retry in %ss.",
+            campaign_name,
+            consecutive,
+            backoff_seconds,
+        )
 
 
 def parse_timestamp(value: str | None) -> datetime | None:
@@ -103,6 +180,10 @@ def run_due_campaign_syncs():
             if elapsed_seconds < required_seconds:
                 continue
 
+            failure_state = _campaign_failure_state.get(campaign_id)
+            if failure_state and now < failure_state["next_retry_at"]:
+                continue
+
             logger.info(
                 "Campaign %s is due for synchronization.",
                 campaign_name,
@@ -111,6 +192,10 @@ def run_due_campaign_syncs():
             service = LeadSyncService()
 
             result = service.sync_campaign(campaign_id, trigger_type="scheduled")
+
+            # Clear any prior failure backoff and lock contention after a successful sync.
+            _campaign_failure_state.pop(campaign_id, None)
+            _campaign_lock_contention.discard(campaign_id)
 
             logger.info(
                 "Campaign %s synchronized successfully. "
@@ -121,17 +206,37 @@ def run_due_campaign_syncs():
             )
 
         except RuntimeError as exc:
-            # Another sync may already hold the campaign lock.
-            logger.warning(
-                "Sync skipped for campaign %s: %s",
+            # Another sync (manual or another instance) holds the campaign lock.
+            # Do not treat lock contention as a sync failure or update backoff.
+            if campaign_id not in _campaign_lock_contention:
+                _campaign_lock_contention.add(campaign_id)
+                logger.warning(
+                    "Sync skipped for campaign %s: %s",
+                    campaign_name,
+                    exc,
+                )
+            else:
+                logger.debug(
+                    "Sync still skipped for campaign %s while active lock is held.",
+                    campaign_name,
+                )
+
+        except (ValueError, GoogleSheetsError) as exc:
+            _record_campaign_failure(
+                campaign_id,
                 campaign_name,
                 exc,
+                now,
+                unexpected=False,
             )
 
-        except Exception:
-            logger.exception(
-                "Automatic synchronization failed for campaign %s.",
+        except Exception as exc:
+            _record_campaign_failure(
+                campaign_id,
                 campaign_name,
+                exc,
+                now,
+                unexpected=True,
             )
 
 
@@ -152,6 +257,7 @@ def start_scheduler():
         max_instances=1,
         coalesce=True,
         misfire_grace_time=30,
+        replace_existing=True,
     )
 
     scheduler.start()
@@ -170,3 +276,4 @@ def stop_scheduler():
             logger.info("Automatic synchronization scheduler stopped.")
         except Exception:
             logger.exception("Error while stopping synchronization scheduler.")
+    reset_scheduler_state()

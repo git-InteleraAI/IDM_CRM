@@ -6,6 +6,7 @@ from app.core.supabase_admin import get_supabase_admin_client
 from app.services.google_sheets_service import (
     GoogleSheetsService,
     REQUIRED_CANONICAL_FIELDS,
+    detect_header_row,
     normalize_header,
 )
 
@@ -348,7 +349,7 @@ class LeadSyncService:
             )
 
             worksheets = metadata.get("sheets", [])
-            selected_gid = campaign.get("worksheet_gid")
+            selected_gid = campaign.get("worksheet_gid") or details.get("worksheet_gid")
 
             if selected_gid:
                 worksheet = next(
@@ -363,11 +364,18 @@ class LeadSyncService:
                 worksheet = worksheets[0] if worksheets else None
 
             if worksheet is None:
+                available_tabs = ", ".join(
+                    f"'{item['properties']['title']}' (gid={item['properties']['sheetId']})"
+                    for item in worksheets
+                ) or "(none)"
                 raise ValueError(
-                    "The configured worksheet could not be found."
+                    f"The configured worksheet (gid={selected_gid}) could not be found "
+                    f"in spreadsheet '{campaign['spreadsheet_id']}'. "
+                    f"Available worksheets: [{available_tabs}]."
                 )
 
             worksheet_name = worksheet["properties"]["title"]
+            worksheet_gid = str(worksheet["properties"]["sheetId"])
 
             # 6. Fetch worksheet data.
             sheet_rows = self.google.get_worksheet_data(
@@ -376,30 +384,27 @@ class LeadSyncService:
             )
 
             if not sheet_rows:
-                raise ValueError("The selected worksheet is empty.")
+                raise ValueError(
+                    f"The selected worksheet '{worksheet_name}' (gid={worksheet_gid}) "
+                    f"in spreadsheet '{campaign['spreadsheet_id']}' is empty."
+                )
 
-            headers = [
-                str(header).strip()
-                for header in sheet_rows[0]
-            ]
-
-            normalized_headers = [normalize_header(h) for h in headers]
-            missing_headers = [
-                field
-                for field, aliases in REQUIRED_CANONICAL_FIELDS.items()
-                if not any(alias in normalized_headers for alias in aliases)
-            ]
+            header_row_idx, headers, missing_headers = detect_header_row(sheet_rows)
 
             if missing_headers:
+                detected_preview = ", ".join(h for h in headers if h) or "(none)"
                 raise ValueError(
-                    "Missing required spreadsheet headers: "
-                    + ", ".join(sorted(missing_headers))
+                    f"Missing required spreadsheet headers: {', '.join(missing_headers)}. "
+                    f"Spreadsheet ID: '{campaign['spreadsheet_id']}', "
+                    f"Worksheet: '{worksheet_name}' (gid={worksheet_gid}), "
+                    f"Evaluated header row: {header_row_idx + 1}, "
+                    f"Detected headers: [{detected_preview}]."
                 )
 
             # 7. Map and validate lead rows.
             mapped_leads = []
 
-            for values in sheet_rows[1:]:
+            for values in sheet_rows[header_row_idx + 1:]:
                 source = {
                     headers[index]: (
                         values[index] if index < len(values) else ""
@@ -483,7 +488,7 @@ class LeadSyncService:
                 "campaign_id": campaign_id,
                 "campaign_name": campaign["name"],
                 "worksheet": worksheet_name,
-                "total_sheet_data_rows": len(sheet_rows) - 1,
+                "total_sheet_data_rows": max(0, len(sheet_rows) - header_row_idx - 1),
                 "created_count": created_count,
                 "updated_count": updated_count,
                 "skipped_test_leads": skipped_test_count,
