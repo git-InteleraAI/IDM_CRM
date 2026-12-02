@@ -370,7 +370,7 @@ def test_admin_user_forbidden_from_client_endpoint():
     }
     response = client.patch(
         f"/api/client-portal/leads/{MOCK_LEAD_ID}",
-        json={"call_done_date": "2026-12-01"},
+        json={"call_done_date": (datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=1)).isoformat()},
     )
     assert response.status_code == 403
     assert "Client portal access is required" in response.json()["detail"]
@@ -396,7 +396,7 @@ def test_cross_client_lead_update_returns_404():
     with patch("app.api.routes.client_portal.get_supabase_admin_client", return_value=mock_db):
         response = client.patch(
             f"/api/client-portal/leads/{MOCK_LEAD_ID}",
-            json={"call_done_date": "2026-12-01"},
+            json={"call_done_date": (datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=1)).isoformat()},
         )
     assert response.status_code == 404
 
