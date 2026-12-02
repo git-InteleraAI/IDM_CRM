@@ -236,6 +236,38 @@ def run_deploy_script(
         return False, "Deployment script timed out."
 
 
+def run_deployment_background(
+    script_path: str,
+    commit_sha: str,
+    use_sudo: bool,
+    payload_digest: str,
+    store: ReplayStore,
+) -> None:
+    """Run deployment in the background and retain the lock until completion."""
+    try:
+        ok, message = run_deploy_script(
+            script_path, commit_sha, use_sudo=use_sudo
+        )
+        if not ok:
+            logger.error(
+                "Background deployment failed for %s: %s",
+                commit_sha, message,
+            )
+            store.remove(payload_digest)
+    except Exception:
+        logger.exception(
+            "Unexpected background deployment error for %s", commit_sha
+        )
+        try:
+            store.remove(payload_digest)
+        except Exception:
+            logger.exception(
+                "Could not remove replay record for %s", commit_sha
+            )
+    finally:
+        _deploy_lock.release()
+
+
 class WebhookHandler(BaseHTTPRequestHandler):
     server_version = "IDMWebhook/2.0"
 
@@ -281,7 +313,10 @@ class WebhookHandler(BaseHTTPRequestHandler):
 
         content_length = int(self.headers.get("Content-Length", "0") or "0")
         if content_length <= 0 or content_length > MAX_BODY_BYTES:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"detail": "Invalid request body size."})
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"detail": "Invalid request body size."},
+            )
             return
 
         raw_body = self.rfile.read(content_length)
@@ -289,21 +324,33 @@ class WebhookHandler(BaseHTTPRequestHandler):
         sig_header = self.headers.get("X-Hub-Signature-256")
 
         if not verify_hmac_signature(secret, raw_body, sig_header):
-            logger.warning("Rejected webhook request with invalid or missing signature.")
-            self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Invalid signature."})
+            logger.warning(
+                "Rejected webhook request with invalid or missing signature."
+            )
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED, {"detail": "Invalid signature."}
+            )
             return
 
         try:
             payload = json.loads(raw_body.decode("utf-8"))
         except Exception:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"detail": "Malformed JSON payload."})
+            self._send_json(
+                HTTPStatus.BAD_REQUEST, {"detail": "Malformed JSON payload."}
+            )
             return
 
-        expected_repo = os.environ.get("GITHUB_REPOSITORY", "git-InteleraAI/IDM_CRM")
-        valid, result_or_err = validate_deploy_payload(payload, expected_repo=expected_repo)
+        expected_repo = os.environ.get(
+            "GITHUB_REPOSITORY", "git-InteleraAI/IDM_CRM"
+        )
+        valid, result_or_err = validate_deploy_payload(
+            payload, expected_repo=expected_repo
+        )
         if not valid:
             logger.warning("Rejected webhook payload: %s", result_or_err)
-            self._send_json(HTTPStatus.FORBIDDEN, {"detail": result_or_err})
+            self._send_json(
+                HTTPStatus.FORBIDDEN, {"detail": result_or_err}
+            )
             return
 
         commit_sha = result_or_err
@@ -316,19 +363,38 @@ class WebhookHandler(BaseHTTPRequestHandler):
             )
             return
 
+        store = None
+        payload_recorded = False
+        worker_started = False
+        lock_held = True
+
         try:
             store = self._get_replay_store()
+
             if not store.check_and_record(payload_digest, commit_sha):
-                logger.warning("Rejected replayed webhook payload for commit %s", commit_sha)
+                _deploy_lock.release()
+                lock_held = False
+                logger.warning(
+                    "Rejected replayed webhook payload for commit %s",
+                    commit_sha,
+                )
                 self._send_json(
                     HTTPStatus.CONFLICT,
                     {"detail": "Duplicate/replayed webhook payload rejected."},
                 )
                 return
 
-            state_file = os.environ.get("DEPLOY_STATE_FILE", "/opt/idm_crm/.deploy_state")
+            payload_recorded = True
+            state_file = os.environ.get(
+                "DEPLOY_STATE_FILE", "/opt/idm_crm/.deploy_state"
+            )
+
             if is_already_deployed(state_file, commit_sha):
-                logger.info("Commit %s is already deployed; skipping.", commit_sha)
+                _deploy_lock.release()
+                lock_held = False
+                logger.info(
+                    "Commit %s is already deployed; skipping.", commit_sha
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -339,20 +405,69 @@ class WebhookHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            script_path = os.environ.get("DEPLOY_SCRIPT_PATH", "/opt/idm_crm/scripts/deploy.sh")
-            use_sudo = os.environ.get("WEBHOOK_USE_SUDO", "false").lower() == "true"
-            ok, message = run_deploy_script(script_path, commit_sha, use_sudo=use_sudo)
+            script_path = os.environ.get(
+                "DEPLOY_SCRIPT_PATH", "/opt/idm_crm/scripts/deploy.sh"
+            )
+            use_sudo = (
+                os.environ.get("WEBHOOK_USE_SUDO", "false").lower() == "true"
+            )
 
-            if not ok:
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"detail": message})
-                return
+            worker = threading.Thread(
+                target=run_deployment_background,
+                args=(
+                    script_path,
+                    commit_sha,
+                    use_sudo,
+                    payload_digest,
+                    store,
+                ),
+                name=f"deploy-{commit_sha[:12]}",
+                daemon=True,
+            )
+            worker.start()
+            worker_started = True
+
+        except Exception:
+            logger.exception(
+                "Could not start deployment for commit %s", commit_sha
+            )
+            if not worker_started:
+                if payload_recorded and store is not None:
+                    try:
+                        store.remove(payload_digest)
+                    except Exception:
+                        logger.exception(
+                            "Could not remove replay record for %s",
+                            commit_sha,
+                        )
+                if lock_held:
+                    _deploy_lock.release()
+                    lock_held = False
 
             self._send_json(
-                HTTPStatus.OK,
-                {"status": "deployed", "commit_sha": commit_sha, "message": message},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"detail": "Could not start deployment."},
             )
-        finally:
-            _deploy_lock.release()
+            return
+
+        logger.info(
+            "Accepted background deployment request for commit %s",
+            commit_sha,
+        )
+        try:
+            self._send_json(
+                HTTPStatus.ACCEPTED,
+                {
+                    "status": "accepted",
+                    "commit_sha": commit_sha,
+                    "message": "Deployment accepted and running in the background.",
+                },
+            )
+        except OSError:
+            logger.info(
+                "Webhook client disconnected after deployment was accepted: %s",
+                commit_sha,
+            )
 
 
 def main() -> None:

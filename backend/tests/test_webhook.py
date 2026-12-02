@@ -166,7 +166,7 @@ def test_webhook_http_replay_idempotency_and_concurrency(monkeypatch, tmp_path):
         assert conn.getresponse().status == 401
         conn.close()
 
-        # 4. Valid signature + valid payload -> 200 deployed
+        # 4. Valid signature + valid payload -> 202 accepted
         with patch.object(webhook_server, "run_deploy_script", return_value=(True, "ok")) as mock_exec:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
             conn.request(
@@ -176,9 +176,14 @@ def test_webhook_http_replay_idempotency_and_concurrency(monkeypatch, tmp_path):
                 headers={"Content-Type": "application/json", "X-Hub-Signature-256": _sign("test-secret-123", payload_bytes)},
             )
             resp_ok = conn.getresponse()
-            assert resp_ok.status == 200
+            assert resp_ok.status == 202
             data = json.loads(resp_ok.read().decode("utf-8"))
-            assert data["status"] == "deployed"
+            assert data["status"] == "accepted"
+
+            # Wait until the background deployment releases its lock.
+            assert webhook_server._deploy_lock.acquire(timeout=3)
+            webhook_server._deploy_lock.release()
+
             mock_exec.assert_called_once()
             conn.close()
 
@@ -245,8 +250,12 @@ def test_webhook_http_replay_idempotency_and_concurrency(monkeypatch, tmp_path):
             release_evt.set()
             t1.join(timeout=3)
 
-        assert results["first"] == 200
+        assert results["first"] == 202
         assert results["second"] == 409
+
+        # Wait until the background deployment releases its lock.
+        assert webhook_server._deploy_lock.acquire(timeout=3)
+        webhook_server._deploy_lock.release()
     finally:
         server.shutdown()
         server.server_close()
