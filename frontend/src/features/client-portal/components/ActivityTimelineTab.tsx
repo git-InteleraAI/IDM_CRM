@@ -6,6 +6,7 @@ import {
   getActivityBadgeStyle,
   isRedundantFollowUpSummary,
 } from "../utils/activityFormatter.ts";
+import { LeadStatusBadge } from "./ui/StatusBadge.tsx";
 
 export const ActivityTimelineTab: React.FC = () => {
   const [leadGroups, setLeadGroups] = useState<LeadActivityGroup[]>([]);
@@ -462,18 +463,22 @@ export const ActivityTimelineTab: React.FC = () => {
 
                       {/* Current Workflow Status */}
                       {group.workflow_status_label && (
-                        <div className="inline-flex items-center gap-1 text-purple-800 bg-purple-50 border border-purple-200/60 px-2 py-0.5 rounded-md">
-                          <span className="text-purple-600 font-normal">Status:</span>
-                          <strong>{group.workflow_status_label}</strong>
-                        </div>
+                        <LeadStatusBadge
+                          kind="workflow"
+                          value={group.workflow_status || group.workflow_status_label}
+                          label={group.workflow_status_label}
+                          prefix="Status:"
+                        />
                       )}
 
                       {/* Latest Response */}
                       {group.latest_response_label && (
-                        <div className="inline-flex items-center gap-1 text-blue-800 bg-blue-50 border border-blue-200/60 px-2 py-0.5 rounded-md">
-                          <span className="text-blue-600 font-normal">Response:</span>
-                          <strong>{group.latest_response_label}</strong>
-                        </div>
+                        <LeadStatusBadge
+                          kind="response"
+                          value={group.latest_response || group.latest_response_label}
+                          label={group.latest_response_label}
+                          prefix="Response:"
+                        />
                       )}
 
                       {/* Total Follow-up Count */}
@@ -570,14 +575,20 @@ export const ActivityTimelineTab: React.FC = () => {
                                           </span>
                                         )}
                                         {followUp.response && (
-                                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700 border border-slate-200/60">
-                                            <span>Response: <strong>{followUp.response}</strong></span>
-                                          </span>
+                                          <LeadStatusBadge
+                                            kind="response"
+                                            value={followUp.response}
+                                            label={followUp.response}
+                                            prefix="Response:"
+                                          />
                                         )}
                                         {followUp.workflow_status && (
-                                          <span className="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 font-medium text-purple-800 border border-purple-200/60">
-                                            <span>Status: <strong>{followUp.workflow_status}</strong></span>
-                                          </span>
+                                          <LeadStatusBadge
+                                            kind="workflow"
+                                            value={followUp.workflow_status}
+                                            label={followUp.workflow_status}
+                                            prefix="Status:"
+                                          />
                                         )}
                                       </div>
                                     )}

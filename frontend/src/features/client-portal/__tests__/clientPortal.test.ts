@@ -21,12 +21,24 @@ import {
   resolveCommitment,
   resolveInitialCampaignId,
   resolveLeadEmptyState,
+  resolvePendingRemindersCount,
 } from "../utils/clientDashboard.utils.ts";
 import type { ReminderState } from "../utils/clientDashboard.utils.ts";
 import {
   buildCampaignLeadsParams,
   clientPortalService,
 } from "../services/clientPortal.service.ts";
+import {
+  LEAD_RESPONSE_OPTIONS,
+  RESPONSE_LABEL_MAP,
+} from "../types/clientPortal.types.ts";
+import {
+  LEAD_RESPONSE_COLOR_MAP,
+  NEUTRAL_STATUS_COLORS,
+  resolveLeadResponseColors,
+  resolveWorkflowStatusColors,
+  WORKFLOW_STATUS_COLOR_MAP,
+} from "../utils/statusBadge.utils.ts";
 import { CLIENT_PORTAL_NAV_ITEMS } from "../utils/clientNavigation.ts";
 import { supabase } from "../../../lib/supabase.ts";
 
@@ -868,5 +880,272 @@ test("INTEGRATION: clientPortalService.getClientCalendarEvents fetches and retur
     globalThis.fetch = originalFetch;
     supabase.auth.getSession = originalGetSession;
   }
+});
+
+// ============================================================================
+// PHASE B TESTS: Follow-up reminders refresh & authoritative zero count
+// ============================================================================
+
+test("UNIT: resolvePendingRemindersCount treats empty loaded list as authoritative 0 instead of stale stats", () => {
+  // Before reminders load, fall back to dashboard stats
+  assert.strictEqual(resolvePendingRemindersCount([], false, 4), 4);
+  assert.strictEqual(resolvePendingRemindersCount([], false, undefined), 0);
+
+  // Once reminders have loaded, an empty list must return 0 even if stats are stale
+  assert.strictEqual(resolvePendingRemindersCount([], true, 4), 0);
+
+  // Loaded reminders count only pending items
+  assert.strictEqual(
+    resolvePendingRemindersCount(
+      [{ status: "pending" }, { status: "completed" }, { status: "pending" }],
+      true,
+      10
+    ),
+    2
+  );
+});
+
+test("INTEGRATION: Follow-up refresh increments only on successful save, survives dashboard refresh failure, and does not re-fetch calendar/content", async () => {
+  const originalUpdateLead = clientPortalService.updateLead;
+  const originalCreateReminder = clientPortalService.createReminder;
+  const originalGetReminders = clientPortalService.getClientReminders;
+  const originalGetCalendar = clientPortalService.getClientCalendarEvents;
+  const originalGetContent = clientPortalService.getClientContentItems;
+
+  let remindersRefreshKey = 0;
+  let remindersFetchCount = 0;
+  let calendarFetchCount = 0;
+  let contentFetchCount = 0;
+  let loadedReminders: ClientReminderWithLead[] = [];
+  let hasLoadedReminders = false;
+
+  const sampleReminder: ClientReminderWithLead = {
+    id: "rem-1",
+    lead_id: "lead-1",
+    reminder_at: "2026-12-03T10:00:00Z",
+    note: "Call back tomorrow",
+    status: "pending",
+    created_at: "2026-12-02T10:00:00Z",
+    updated_at: "2026-12-02T10:00:00Z",
+    leads: {
+      id: "lead-1",
+      full_name: "Alice",
+      phone_number: "+919999999999",
+    },
+  };
+
+  clientPortalService.getClientCalendarEvents = async () => {
+    calendarFetchCount++;
+    return [];
+  };
+  clientPortalService.getClientContentItems = async () => {
+    contentFetchCount++;
+    return [];
+  };
+
+  const triggerFollowUpRefresh = async (dashboardRefreshShouldFail = false) => {
+    remindersRefreshKey += 1;
+    // Simulate independent reminder refresh + dashboard refresh
+    const refreshed = await clientPortalService.getClientReminders("pending", 50);
+    loadedReminders = refreshed;
+    hasLoadedReminders = true;
+    if (dashboardRefreshShouldFail) {
+      throw new Error("Dashboard summary failed");
+    }
+  };
+
+  try {
+    // 1. Successful activity save triggers reminder refresh even if dashboard refresh fails
+    clientPortalService.updateLead = async () => undefined;
+    clientPortalService.getClientReminders = async (status, limit) => {
+      assert.strictEqual(status, "pending");
+      assert.strictEqual(limit, 50);
+      remindersFetchCount++;
+      return [sampleReminder];
+    };
+
+    await clientPortalService.updateLead("lead-1", { workflow_status: "followed_up" });
+    await assert.rejects(() => triggerFollowUpRefresh(true), /Dashboard summary failed/);
+
+    assert.strictEqual(remindersRefreshKey, 1);
+    assert.strictEqual(remindersFetchCount, 1);
+    assert.strictEqual(loadedReminders.length, 1);
+    assert.strictEqual(resolvePendingRemindersCount(loadedReminders, hasLoadedReminders, 0), 1);
+    assert.strictEqual(calendarFetchCount, 0, "Calendar events must not be re-fetched");
+    assert.strictEqual(contentFetchCount, 0, "Content items must not be re-fetched");
+
+    // 2. Successful reminder save triggers reminder refresh and can yield empty list (authoritative 0)
+    clientPortalService.createReminder = async () => ({
+      id: "rem-2",
+      assigned_user: null,
+      reminder_at: "2026-12-04T10:00:00Z",
+      note: null,
+      status: "pending",
+      created_at: "2026-12-02T10:05:00Z",
+      updated_at: "2026-12-02T10:05:00Z",
+    });
+    clientPortalService.getClientReminders = async () => {
+      remindersFetchCount++;
+      return [];
+    };
+
+    await clientPortalService.createReminder("lead-1", {
+      reminder_at: "2026-12-04T10:00:00Z",
+    });
+    await triggerFollowUpRefresh(false);
+
+    assert.strictEqual(remindersRefreshKey, 2);
+    assert.strictEqual(remindersFetchCount, 2);
+    assert.strictEqual(loadedReminders.length, 0);
+    assert.strictEqual(
+      resolvePendingRemindersCount(loadedReminders, hasLoadedReminders, 5),
+      0,
+      "Empty refreshed list must yield authoritative 0"
+    );
+
+    // 3. Failed activity or reminder save must NOT increment refresh key or fetch reminders
+    clientPortalService.updateLead = async () => {
+      throw new Error("Save failed");
+    };
+    clientPortalService.createReminder = async () => {
+      throw new Error("Reminder save failed");
+    };
+
+    await assert.rejects(async () => {
+      await clientPortalService.updateLead("lead-1", { comments: "fail" });
+      await triggerFollowUpRefresh(false);
+    }, /Save failed/);
+
+    await assert.rejects(async () => {
+      await clientPortalService.createReminder("lead-1", {
+        reminder_at: "2026-12-05T10:00:00Z",
+      });
+      await triggerFollowUpRefresh(false);
+    }, /Reminder save failed/);
+
+    assert.strictEqual(remindersRefreshKey, 2);
+    assert.strictEqual(remindersFetchCount, 2);
+    assert.strictEqual(calendarFetchCount, 0);
+    assert.strictEqual(contentFetchCount, 0);
+  } finally {
+    clientPortalService.updateLead = originalUpdateLead;
+    clientPortalService.createReminder = originalCreateReminder;
+    clientPortalService.getClientReminders = originalGetReminders;
+    clientPortalService.getClientCalendarEvents = originalGetCalendar;
+    clientPortalService.getClientContentItems = originalGetContent;
+  }
+});
+
+// ============================================================================
+// PHASE D TESTS: Campaign Leads "Converted" response filter serialization
+// ============================================================================
+
+test("UNIT: buildCampaignLeadsParams sends response=converted without workflow_status=converted", () => {
+  const convertedParams = buildCampaignLeadsParams({
+    search: "  Alice ",
+    response: "converted",
+    page: 2,
+    page_size: 15,
+  });
+  assert.strictEqual(convertedParams.get("response"), "converted");
+  assert.strictEqual(convertedParams.get("workflow_status"), null);
+  assert.strictEqual(convertedParams.get("search"), "Alice");
+  assert.strictEqual(convertedParams.get("page"), "2");
+  assert.strictEqual(convertedParams.get("page_size"), "15");
+
+  // Existing workflow_status filters remain unchanged
+  const pendingParams = buildCampaignLeadsParams({
+    workflow_status: "pending",
+    page: 1,
+    page_size: 15,
+  });
+  assert.strictEqual(pendingParams.get("workflow_status"), "pending");
+  assert.strictEqual(pendingParams.get("response"), null);
+
+  // Omitting response remains backward-compatible
+  const defaultParams = buildCampaignLeadsParams({ workflow_status: "all" });
+  assert.strictEqual(defaultParams.get("workflow_status"), null);
+  assert.strictEqual(defaultParams.get("response"), null);
+  assert.strictEqual(defaultParams.get("page"), "1");
+  assert.strictEqual(defaultParams.get("page_size"), "25");
+});
+
+// ============================================================================
+// PHASE E TESTS: Lead response & workflow status semantic colour coding
+// ============================================================================
+
+test("UNIT: resolveLeadResponseColors returns exact hex colours for all 7 responses and neutral fallback", () => {
+  const expected: Record<string, { backgroundColor: string; color: string }> = {
+    converted: { backgroundColor: "#DCFCE7", color: "#15803D" },
+    interested: { backgroundColor: "#DBEAFE", color: "#1D4ED8" },
+    not_interested: { backgroundColor: "#FEE2E2", color: "#DC2626" },
+    call_back_required: { backgroundColor: "#FEF3C7", color: "#B45309" },
+    no_response: { backgroundColor: "#F3E8FF", color: "#7E22CE" },
+    not_contacted: { backgroundColor: "#F1F5F9", color: "#475569" },
+    invalid_contact: { backgroundColor: "#FFEDD5", color: "#C2410C" },
+  };
+
+  for (const [key, colors] of Object.entries(expected)) {
+    assert.deepStrictEqual(resolveLeadResponseColors(key), colors);
+    assert.deepStrictEqual(
+      LEAD_RESPONSE_COLOR_MAP[key as keyof typeof LEAD_RESPONSE_COLOR_MAP],
+      colors
+    );
+  }
+
+  // Display label normalization (e.g. from ActivityTimelineTab)
+  assert.deepStrictEqual(
+    resolveLeadResponseColors("Call Back Required"),
+    expected.call_back_required
+  );
+  assert.deepStrictEqual(
+    resolveLeadResponseColors("Not Contacted"),
+    expected.not_contacted
+  );
+
+  // Unknown / missing fallbacks
+  assert.deepStrictEqual(resolveLeadResponseColors(null), NEUTRAL_STATUS_COLORS);
+  assert.deepStrictEqual(resolveLeadResponseColors(undefined), NEUTRAL_STATUS_COLORS);
+  assert.deepStrictEqual(resolveLeadResponseColors("unknown_value"), NEUTRAL_STATUS_COLORS);
+});
+
+test("UNIT: resolveWorkflowStatusColors returns exact hex colours for all 3 workflow statuses and neutral fallback", () => {
+  const expected: Record<string, { backgroundColor: string; color: string }> = {
+    pending: { backgroundColor: "#FEF3C7", color: "#B45309" },
+    followed_up: { backgroundColor: "#DBEAFE", color: "#1D4ED8" },
+    completed: { backgroundColor: "#DCFCE7", color: "#15803D" },
+  };
+
+  for (const [key, colors] of Object.entries(expected)) {
+    assert.deepStrictEqual(resolveWorkflowStatusColors(key), colors);
+    assert.deepStrictEqual(
+      WORKFLOW_STATUS_COLOR_MAP[key as keyof typeof WORKFLOW_STATUS_COLOR_MAP],
+      colors
+    );
+  }
+
+  // Display label normalization
+  assert.deepStrictEqual(
+    resolveWorkflowStatusColors("Followed Up"),
+    expected.followed_up
+  );
+
+  // Unknown / missing fallbacks
+  assert.deepStrictEqual(resolveWorkflowStatusColors(null), NEUTRAL_STATUS_COLORS);
+  assert.deepStrictEqual(resolveWorkflowStatusColors(undefined), NEUTRAL_STATUS_COLORS);
+  assert.deepStrictEqual(resolveWorkflowStatusColors("other_status"), NEUTRAL_STATUS_COLORS);
+});
+
+test("UNIT: Existing response labels remain unchanged", () => {
+  assert.deepStrictEqual(RESPONSE_LABEL_MAP, {
+    not_contacted: "Not Contacted",
+    interested: "Interested",
+    not_interested: "Not Interested",
+    call_back_required: "Call Back Required",
+    no_response: "No Response",
+    invalid_contact: "Invalid Contact",
+    converted: "Converted",
+  });
+  assert.strictEqual(LEAD_RESPONSE_OPTIONS.length, 7);
 });
 

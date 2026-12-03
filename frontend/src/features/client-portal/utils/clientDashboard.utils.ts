@@ -307,3 +307,19 @@ export function handleReminderFetchFailure<T>(
     error: errorMessage,
   };
 }
+
+/**
+ * Resolves the authoritative pending reminders count.
+ * Once reminders have loaded successfully, an empty list is authoritative (0)
+ * and never falls back to potentially stale dashboard stats.
+ */
+export function resolvePendingRemindersCount(
+  reminders: ReadonlyArray<{ status: string }>,
+  hasLoadedReminders: boolean,
+  fallbackStatsCount?: number | null
+): number {
+  if (hasLoadedReminders) {
+    return reminders.filter((r) => r.status === "pending").length;
+  }
+  return fallbackStatsCount ?? 0;
+}

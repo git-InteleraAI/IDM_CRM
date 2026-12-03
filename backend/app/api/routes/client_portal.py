@@ -389,6 +389,15 @@ def list_campaign_leads(
     campaign_id: str,
     search: str | None = Query(default=None, max_length=100),
     workflow_status: Literal["pending", "followed_up", "completed"] | None = None,
+    response: Literal[
+        "not_contacted",
+        "interested",
+        "not_interested",
+        "call_back_required",
+        "no_response",
+        "invalid_contact",
+        "converted",
+    ] | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
@@ -412,6 +421,9 @@ def list_campaign_leads(
 
         if workflow_status:
             query = query.eq("workflow_status", workflow_status)
+
+        if response:
+            query = query.eq("response", response)
 
         if search and search.strip():
             term = (

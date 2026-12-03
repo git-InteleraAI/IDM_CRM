@@ -9,6 +9,8 @@ import {
   isValidCallDoneDate,
   resolveLeadEmptyState,
 } from "../utils/clientDashboard.utils.ts";
+import { resolveWorkflowStatusColors } from "../utils/statusBadge.utils.ts";
+import { LeadStatusBadge } from "./ui/StatusBadge.tsx";
 
 interface CampaignLeadTableProps {
   leads: ClientLead[];
@@ -66,18 +68,6 @@ export const CampaignLeadTable: React.FC<CampaignLeadTableProps> = ({
       });
     } catch {
       return isoString;
-    }
-  };
-
-  const getStatusBadgeStyle = (status: WorkflowStatus) => {
-    switch (status) {
-      case "completed":
-        return "bg-emerald-50 text-emerald-800 border-emerald-200";
-      case "followed_up":
-        return "bg-blue-50 text-blue-800 border-blue-200";
-      case "pending":
-      default:
-        return "bg-amber-50 text-amber-800 border-amber-200";
     }
   };
 
@@ -416,13 +406,12 @@ export const CampaignLeadTable: React.FC<CampaignLeadTableProps> = ({
                     {/* 6. Status (Editable Select with Distinct Colors) */}
                     <td className="py-3 px-4 whitespace-nowrap">
                       {isArchiveView ? (
-                        <span
-                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-2xs font-semibold capitalize ${getStatusBadgeStyle(
-                            lead.workflow_status
-                          )}`}
-                        >
-                          {lead.workflow_status?.replace("_", " ") || "Pending"}
-                        </span>
+                        <LeadStatusBadge
+                          kind="workflow"
+                          value={lead.workflow_status}
+                          label={lead.workflow_status?.replace("_", " ") || "Pending"}
+                          className="capitalize"
+                        />
                       ) : (
                         <select
                           value={lead.workflow_status || "pending"}
@@ -430,9 +419,8 @@ export const CampaignLeadTable: React.FC<CampaignLeadTableProps> = ({
                           onChange={(e) =>
                             handleStatusChange(lead.id, e.target.value as WorkflowStatus)
                           }
-                          className={`rounded-lg border px-2.5 py-1 text-2xs font-semibold outline-none cursor-pointer shadow-2xs transition disabled:opacity-50 ${getStatusBadgeStyle(
-                            lead.workflow_status
-                          )}`}
+                          style={resolveWorkflowStatusColors(lead.workflow_status)}
+                          className="rounded-full border border-black/10 px-2.5 py-1 text-2xs font-semibold outline-none cursor-pointer shadow-2xs transition disabled:opacity-50"
                         >
                           <option value="pending" className="bg-white text-slate-800">
                             Pending

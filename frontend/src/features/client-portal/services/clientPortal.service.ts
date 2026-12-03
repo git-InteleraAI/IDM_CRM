@@ -13,6 +13,7 @@ import type {
   LeadActivityGroup,
   LeadDetailData,
   LeadReminder,
+  LeadResponseValue,
   UpdateLeadInput,
 } from "../types/clientPortal.types.ts";
 import { groupActivitiesByLead } from "../utils/activityFormatter.ts";
@@ -57,6 +58,7 @@ export function buildCampaignLeadsParams(
   filters: {
     search?: string;
     workflow_status?: string;
+    response?: LeadResponseValue;
     page?: number;
     page_size?: number;
   } = {}
@@ -69,6 +71,10 @@ export function buildCampaignLeadsParams(
 
   if (filters.workflow_status && filters.workflow_status !== "all") {
     params.set("workflow_status", filters.workflow_status);
+  }
+
+  if (filters.response) {
+    params.set("response", filters.response);
   }
 
   params.set("page", String(filters.page ?? 1));
@@ -94,6 +100,7 @@ export const clientPortalService = {
     filters: {
       search?: string;
       workflow_status?: string;
+      response?: LeadResponseValue;
       page?: number;
       page_size?: number;
     } = {},
