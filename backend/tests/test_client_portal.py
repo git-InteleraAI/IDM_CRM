@@ -470,3 +470,182 @@ def test_get_client_dashboard_preserves_zero_commitments():
     assert data["stats"]["monthly_reels_commitment"] == 0
     assert data["stats"]["monthly_posts_commitment"] == 0
 
+
+def _build_campaign_leads_mock_db(leads_rows: list[dict], owner_client_id: str = MOCK_CLIENT_ID):
+    """Stateful mock Supabase client supporting eq, or_, order, range, and count='exact'."""
+    mock_db = MagicMock()
+
+    def table_side_effect(table_name: str):
+        table_mock = MagicMock()
+        if table_name == "campaigns":
+            def campaigns_select(*args, **kwargs):
+                state = {}
+                sel = MagicMock()
+
+                def eq_fn(field, val):
+                    state[field] = val
+                    return sel
+
+                def limit_fn(_n):
+                    res = MagicMock()
+                    if state.get("id") == MOCK_CAMPAIGN_ID and state.get("client_id") == owner_client_id:
+                        res.execute.return_value = MagicMock(
+                            data=[{"id": MOCK_CAMPAIGN_ID, "client_id": owner_client_id, "name": "Promo", "status": "active"}]
+                        )
+                    else:
+                        res.execute.return_value = MagicMock(data=[])
+                    return res
+
+                sel.eq = eq_fn
+                sel.limit = limit_fn
+                return sel
+
+            table_mock.select = campaigns_select
+            return table_mock
+
+        if table_name == "leads":
+            def leads_select(*args, **kwargs):
+                eq_filters: dict[str, object] = {}
+                or_term: str | None = None
+                range_bounds: tuple[int, int] | None = None
+                sel = MagicMock()
+
+                def eq_fn(field, val):
+                    eq_filters[field] = val
+                    return sel
+
+                def or_fn(expr: str):
+                    nonlocal or_term
+                    # Extract pattern between %...%
+                    if "%" in expr:
+                        or_term = expr.split("%")[1].lower()
+                    return sel
+
+                def order_fn(*_a, **_kw):
+                    return sel
+
+                def range_fn(start: int, end: int):
+                    nonlocal range_bounds
+                    range_bounds = (start, end)
+                    return sel
+
+                def execute_fn():
+                    filtered = [
+                        row for row in leads_rows
+                        if all(row.get(k) == v for k, v in eq_filters.items())
+                    ]
+                    if or_term:
+                        filtered = [
+                            row for row in filtered
+                            if or_term in (row.get("full_name") or "").lower()
+                            or or_term in (row.get("phone_number") or "").lower()
+                            or or_term in (row.get("email") or "").lower()
+                        ]
+                    total = len(filtered)
+                    if range_bounds is not None:
+                        s, e = range_bounds
+                        page_rows = filtered[s : e + 1]
+                    else:
+                        page_rows = filtered
+                    return MagicMock(data=page_rows, count=total)
+
+                sel.eq = eq_fn
+                sel.or_ = or_fn
+                sel.order = order_fn
+                sel.range = range_fn
+                sel.execute = execute_fn
+                return sel
+
+            table_mock.select = leads_select
+            return table_mock
+
+        return table_mock
+
+    mock_db.table.side_effect = table_side_effect
+    return mock_db
+
+
+SAMPLE_CAMPAIGN_LEADS = [
+    {"id": "l1", "campaign_id": MOCK_CAMPAIGN_ID, "full_name": "Alice Converted", "phone_number": "9001", "email": "alice@ex.com", "workflow_status": "completed", "response": "converted", "created_at": "2026-03-05T10:00:00Z"},
+    {"id": "l2", "campaign_id": MOCK_CAMPAIGN_ID, "full_name": "Bob Pending", "phone_number": "9002", "email": "bob@ex.com", "workflow_status": "pending", "response": "interested", "created_at": "2026-03-04T10:00:00Z"},
+    {"id": "l3", "campaign_id": MOCK_CAMPAIGN_ID, "full_name": "Charlie Converted", "phone_number": "9003", "email": "charlie@ex.com", "workflow_status": "followed_up", "response": "converted", "created_at": "2026-03-03T10:00:00Z"},
+    {"id": "l4", "campaign_id": MOCK_CAMPAIGN_ID, "full_name": "Alice Pending", "phone_number": "9004", "email": "alice2@ex.com", "workflow_status": "pending", "response": "not_contacted", "created_at": "2026-03-02T10:00:00Z"},
+    {"id": "l5", "campaign_id": MOCK_CAMPAIGN_ID, "full_name": "Diana Converted", "phone_number": "9005", "email": "diana@ex.com", "workflow_status": "completed", "response": "converted", "created_at": "2026-03-01T10:00:00Z"},
+]
+
+
+def test_list_campaign_leads_response_converted_and_pagination():
+    """response=converted filters before pagination and updates exact totals."""
+    app.dependency_overrides[get_current_user] = lambda: CLIENT_USER
+    mock_db = _build_campaign_leads_mock_db(SAMPLE_CAMPAIGN_LEADS)
+
+    with patch("app.api.routes.client_portal.get_supabase_admin_client", return_value=mock_db):
+        res_p1 = client.get(f"/api/client-portal/campaigns/{MOCK_CAMPAIGN_ID}/leads?response=converted&page=1&page_size=2")
+        res_p2 = client.get(f"/api/client-portal/campaigns/{MOCK_CAMPAIGN_ID}/leads?response=converted&page=2&page_size=2")
+
+    assert res_p1.status_code == 200
+    d1 = res_p1.json()
+    assert [l["id"] for l in d1["leads"]] == ["l1", "l3"]
+    assert d1["pagination"] == {"page": 1, "page_size": 2, "total": 3, "total_pages": 2}
+
+    assert res_p2.status_code == 200
+    d2 = res_p2.json()
+    assert [l["id"] for l in d2["leads"]] == ["l5"]
+    assert d2["pagination"] == {"page": 2, "page_size": 2, "total": 3, "total_pages": 2}
+
+
+def test_list_campaign_leads_response_converted_with_search():
+    """response=converted combines with search before pagination."""
+    app.dependency_overrides[get_current_user] = lambda: CLIENT_USER
+    mock_db = _build_campaign_leads_mock_db(SAMPLE_CAMPAIGN_LEADS)
+
+    with patch("app.api.routes.client_portal.get_supabase_admin_client", return_value=mock_db):
+        res = client.get(f"/api/client-portal/campaigns/{MOCK_CAMPAIGN_ID}/leads?response=converted&search=Alice")
+
+    assert res.status_code == 200
+    data = res.json()
+    assert [l["id"] for l in data["leads"]] == ["l1"]
+    assert data["pagination"]["total"] == 1
+
+
+def test_list_campaign_leads_rejects_invalid_response_and_workflow_converted():
+    """Invalid response values and workflow_status=converted are rejected with 422."""
+    app.dependency_overrides[get_current_user] = lambda: CLIENT_USER
+
+    res_bad_resp = client.get(f"/api/client-portal/campaigns/{MOCK_CAMPAIGN_ID}/leads?response=bogus")
+    res_bad_wf = client.get(f"/api/client-portal/campaigns/{MOCK_CAMPAIGN_ID}/leads?workflow_status=converted")
+
+    assert res_bad_resp.status_code == 422
+    assert res_bad_wf.status_code == 422
+
+
+def test_list_campaign_leads_existing_workflow_and_omitted_response_compatible():
+    """Existing workflow_status filter and callers omitting response remain compatible."""
+    app.dependency_overrides[get_current_user] = lambda: CLIENT_USER
+    mock_db = _build_campaign_leads_mock_db(SAMPLE_CAMPAIGN_LEADS)
+
+    with patch("app.api.routes.client_portal.get_supabase_admin_client", return_value=mock_db):
+        res_all = client.get(f"/api/client-portal/campaigns/{MOCK_CAMPAIGN_ID}/leads")
+        res_pending = client.get(f"/api/client-portal/campaigns/{MOCK_CAMPAIGN_ID}/leads?workflow_status=pending")
+
+    assert res_all.status_code == 200
+    assert res_all.json()["pagination"]["total"] == 5
+
+    assert res_pending.status_code == 200
+    assert [l["id"] for l in res_pending.json()["leads"]] == ["l2", "l4"]
+
+
+def test_list_campaign_leads_tenant_isolation_and_auth():
+    """Unauthenticated and cross-client campaign lead requests are blocked."""
+    res_unauth = client.get(f"/api/client-portal/campaigns/{MOCK_CAMPAIGN_ID}/leads?response=converted")
+    assert res_unauth.status_code in (401, 403)
+
+    app.dependency_overrides[get_current_user] = lambda: CLIENT_USER
+    mock_db = _build_campaign_leads_mock_db(SAMPLE_CAMPAIGN_LEADS, owner_client_id="other-client-id")
+
+    with patch("app.api.routes.client_portal.get_supabase_admin_client", return_value=mock_db):
+        res_other = client.get(f"/api/client-portal/campaigns/{MOCK_CAMPAIGN_ID}/leads?response=converted")
+
+    assert res_other.status_code == 404
+
+

@@ -24,6 +24,7 @@ export default function ClientDashboardPage() {
   const [campaigns, setCampaigns] = useState<ClientCampaign[]>([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [initialError, setInitialError] = useState<string | null>(null);
+  const [remindersRefreshKey, setRemindersRefreshKey] = useState(0);
   const [userEmail, setUserEmail] = useState<string | undefined>();
 
   // Main Tabs state (Dashboard or Activity, defaulting to Dashboard)
@@ -105,6 +106,7 @@ export default function ClientDashboardPage() {
 
   // Refresh dashboard after a lead or reminder update
   const handleLeadUpdated = useCallback(async () => {
+    setRemindersRefreshKey((prev) => prev + 1);
     await loadInitialData(false);
   }, [loadInitialData]);
 
@@ -226,6 +228,7 @@ export default function ClientDashboardPage() {
                   joiningDate={dashboardData?.joining_date}
                   stats={dashboardData?.stats}
                   campaigns={campaigns}
+                  remindersRefreshKey={remindersRefreshKey}
                   onOpenActivity={setSelectedLeadForActivity}
                   onOpenReminder={setSelectedLeadForReminder}
                   onUpdateLead={handleUpdateLead}

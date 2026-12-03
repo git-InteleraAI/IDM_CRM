@@ -1,4 +1,8 @@
 import React from "react";
+import {
+  resolveLeadResponseColors,
+  resolveWorkflowStatusColors,
+} from "../../utils/statusBadge.utils.ts";
 
 export type BadgeVariant =
   | "emerald" // success, active, completed, published
@@ -71,6 +75,41 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
     >
       {dot && <span className={`h-1.5 w-1.5 rounded-full ${styles.dot}`} />}
       {label}
+    </span>
+  );
+};
+
+interface LeadStatusBadgeProps {
+  kind: "response" | "workflow";
+  value?: string | null;
+  label?: string | null;
+  prefix?: string;
+  className?: string;
+}
+
+export const LeadStatusBadge: React.FC<LeadStatusBadgeProps> = ({
+  kind,
+  value,
+  label,
+  prefix,
+  className = "",
+}) => {
+  const colors =
+    kind === "response"
+      ? resolveLeadResponseColors(value)
+      : resolveWorkflowStatusColors(value);
+  const displayLabel = label ?? value ?? "";
+
+  return (
+    <span
+      style={{
+        backgroundColor: colors.backgroundColor,
+        color: colors.color,
+      }}
+      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-3xs font-semibold leading-tight whitespace-nowrap sm:text-2xs ${className}`}
+    >
+      {prefix && <span className="font-medium opacity-80">{prefix}</span>}
+      <span>{displayLabel}</span>
     </span>
   );
 };

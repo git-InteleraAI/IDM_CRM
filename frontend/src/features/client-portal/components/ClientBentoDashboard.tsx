@@ -6,9 +6,12 @@ import {
   formatOnboardingDate,
   getTodayDateStringIST,
   isValidCallDoneDate,
+  RequestSequencer,
+  resolvePendingRemindersCount,
 } from "../utils/clientDashboard.utils.ts";
 import { clientPortalService } from "../services/clientPortal.service.ts";
 import { ClientCalendarModal } from "./ClientCalendarModal.tsx";
+import { LeadStatusBadge } from "./ui/StatusBadge.tsx";
 import type {
   ClientCalendarEventItem,
   ClientCampaign,
@@ -37,6 +40,7 @@ interface ClientBentoDashboardProps {
   joiningDate?: string | null;
   stats?: ClientDashboardStats;
   campaigns: ClientCampaign[];
+  remindersRefreshKey?: number;
   onOpenActivity?: (lead: ClientLead) => void;
   onOpenReminder?: (lead: ClientLead) => void;
   onUpdateLead?: (leadId: string, input: UpdateLeadInput) => Promise<void>;
@@ -85,6 +89,7 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
   joiningDate,
   stats,
   campaigns,
+  remindersRefreshKey = 0,
   onOpenActivity,
   onOpenReminder,
 }) => {
@@ -109,6 +114,10 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
   const [remindersList, setRemindersList] = useState<ClientReminderWithLead[]>(
     []
   );
+  const [hasLoadedReminders, setHasLoadedReminders] = useState(false);
+  const [loadingReminders, setLoadingReminders] = useState(false);
+  const [remindersError, setRemindersError] = useState<string | null>(null);
+  const remindersSequencerRef = useRef(new RequestSequencer());
   const [loadingData, setLoadingData] = useState(true);
 
   // Filters for Content Tabs
@@ -197,6 +206,14 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
         }
         if (remRes.status === "fulfilled") {
           setRemindersList(remRes.value || []);
+          setHasLoadedReminders(true);
+          setRemindersError(null);
+        } else {
+          const msg =
+            remRes.reason instanceof Error
+              ? remRes.reason.message
+              : "Failed to load reminders.";
+          setRemindersError(msg);
         }
       } catch (err) {
         console.warn("Failed to load dashboard supplementary data:", err);
@@ -211,6 +228,52 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
       isMounted = false;
     };
   }, []);
+
+  // Refresh follow-up reminders independently after activity/reminder saves
+  useEffect(() => {
+    if (remindersRefreshKey <= 0) return;
+
+    let isMounted = true;
+    const { requestId } = remindersSequencerRef.current.startRequest();
+
+    async function refreshReminders() {
+      setLoadingReminders(true);
+      setRemindersError(null);
+      try {
+        const refreshed = await clientPortalService.getClientReminders("pending", 50);
+        if (!isMounted || !remindersSequencerRef.current.isLatest(requestId)) {
+          return;
+        }
+        setRemindersList(refreshed || []);
+        setHasLoadedReminders(true);
+        setRemindersError(null);
+      } catch (err) {
+        if (!isMounted || !remindersSequencerRef.current.isLatest(requestId)) {
+          return;
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Failed to refresh reminders. Please try again.";
+        setRemindersError(msg);
+      } finally {
+        if (isMounted && remindersSequencerRef.current.isLatest(requestId)) {
+          setLoadingReminders(false);
+        }
+      }
+    }
+
+    const timer = setTimeout(() => {
+      if (isMounted) {
+        void refreshReminders();
+      }
+    }, 0);
+
+    return () => {
+      isMounted = false;
+      clearTimeout(timer);
+    };
+  }, [remindersRefreshKey]);
 
   // GSAP animation
   useEffect(() => {
@@ -290,10 +353,11 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
   const totalLeadsCount =
     stats?.total_leads ||
     campaigns.reduce((acc, c) => acc + (c.lead_stats?.total_leads || 0), 0);
-  const pendingRemindersCount =
-    remindersList.filter((r) => r.status === "pending").length ||
-    stats?.pending_reminders ||
-    0;
+  const pendingRemindersCount = resolvePendingRemindersCount(
+    remindersList,
+    hasLoadedReminders,
+    stats?.pending_reminders
+  );
 
   // Load leads for selected campaign in Tab 4
   const fetchCampaignLeads = useCallback(
@@ -306,9 +370,14 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
       setLoadingCampaignLeads(true);
       setCampaignLeadsError(null);
       try {
+        const filterParams =
+          statusVal === "converted"
+            ? { response: "converted" as const }
+            : { workflow_status: statusVal };
+
         const res = await clientPortalService.getCampaignLeads(campaignId, {
           search: searchVal,
-          workflow_status: statusVal,
+          ...filterParams,
           page: pageVal,
           page_size: 15,
         });
@@ -438,20 +507,21 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
             </div>
           </div>
 
-          {/* Section 4: Compact Square Calendar-Icon Button */}
+          {/* Section 4: Compact Calendar Button */}
           <div className="flex items-center gap-2 self-start">
             <button
               type="button"
               onClick={() => setIsCalendarModalOpen(true)}
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 active:scale-95 cursor-pointer"
+              className="flex min-h-11 min-w-13 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border border-red-400 bg-white px-2.5 py-1.5 text-center text-slate-700 shadow-2xs transition hover:border-red-500 hover:bg-red-50/40 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 active:scale-95 cursor-pointer sm:min-h-12 sm:min-w-14 sm:px-3"
               aria-label="Open Calendar"
               title="Open Calendar Quick-View"
             >
               <svg
-                className="h-5 w-5"
+                className="h-4.5 w-4.5 shrink-0 sm:h-5 sm:w-5"
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
+                aria-hidden="true"
               >
                 <path
                   strokeLinecap="round"
@@ -460,6 +530,9 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
                   d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
                 />
               </svg>
+              <span className="text-[10px] font-semibold leading-none tracking-tight sm:text-[11px]">
+                Calendar
+              </span>
             </button>
           </div>
         </div>
@@ -1434,6 +1507,7 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
                     <option value="pending">Pending</option>
                     <option value="followed_up">Followed Up</option>
                     <option value="completed">Completed</option>
+                    <option value="converted">Converted</option>
                   </select>
                 </div>
 
@@ -1530,9 +1604,11 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
                               </td>
 
                               <td className="px-3.5 py-3">
-                                <span className="inline-block rounded-md bg-slate-100 px-2 py-0.5 text-3xs font-semibold text-slate-700">
-                                  {responseLabel}
-                                </span>
+                                <LeadStatusBadge
+                                  kind="response"
+                                  value={lead.response}
+                                  label={responseLabel}
+                                />
                               </td>
 
                               <td className="px-3.5 py-3 text-slate-500 max-w-[160px] truncate">
@@ -1641,9 +1717,19 @@ export const ClientBentoDashboard: React.FC<ClientBentoDashboardProps> = ({
               </div>
             </div>
 
-            {loadingData ? (
+            {remindersError && (
+              <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700">
+                {remindersError}
+              </div>
+            )}
+
+            {loadingData || (loadingReminders && !hasLoadedReminders) ? (
               <div className="py-16 text-center text-xs text-slate-400 animate-pulse">
                 Loading reminders...
+              </div>
+            ) : remindersError && !hasLoadedReminders && filteredReminders.length === 0 ? (
+              <div className="py-16 text-center text-xs text-rose-600">
+                Unable to load follow-up reminders.
               </div>
             ) : filteredReminders.length === 0 ? (
               <div className="py-16 text-center">
